@@ -196,14 +196,14 @@ func TestApplyAndUndo(t *testing.T) {
 		if n := h.Run("count", "--exclude=false", "tag:receipts"); n != "6" {
 			t.Error(n)
 		}
-		c = wait(t, s, check(s.Undo(t.Context(), "me", c.ID)))
+		c = wait(t, s, check(s.Undo(t.Context(), "me", c.ID, false)))
 		if c.Status != mail.Undone {
 			t.Errorf("%+v", c)
 		}
 		if after := h.Run("dump", "--include=tags"); after != before {
 			t.Errorf("before:\n%s\nafter:\n%s", before, after)
 		}
-		if _, err := s.Undo(t.Context(), "me", c.ID); kind(err) != mail.KindConflict {
+		if _, err := s.Undo(t.Context(), "me", c.ID, false); kind(err) != mail.KindConflict {
 			t.Error(err)
 		}
 	})
@@ -259,6 +259,13 @@ func TestRefusals(t *testing.T) {
 		r := mail.Request{Query: terms("id:bob1@x"), Tags: mail.Tags{Add: []string{"purge"}}, Preview: p, Confirmed: true}
 		if c := wait(t, s, check(s.Apply(ctx, "me", r))); c.Changed != 1 {
 			t.Errorf("%+v", c)
+		}
+		c := apply(t, s, terms("id:bob1@x"), mail.Tags{Remove: []string{"purge"}})
+		if _, err := s.Undo(ctx, "me", c.ID, false); kind(err) != mail.KindInvalid || h.Run("count", "tag:purge") != "0" {
+			t.Errorf("undo brings back a dangerous tag: %v", err)
+		}
+		if wait(t, s, check(s.Undo(ctx, "me", c.ID, true))); h.Run("count", "tag:purge") != "1" {
+			t.Error("not undone")
 		}
 	})
 }
@@ -374,7 +381,7 @@ func TestInterruptedChange(t *testing.T) {
 		if c.Status != mail.Interrupted || !c.CanUndo() {
 			t.Errorf("%+v", c)
 		}
-		wait(t, a, check(a.Undo(t.Context(), "me", c.ID)))
+		wait(t, a, check(a.Undo(t.Context(), "me", c.ID, false)))
 		if h.Run("dump") != before {
 			t.Error("not undone")
 		}

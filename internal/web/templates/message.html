@@ -1,0 +1,12 @@
+{{define "main"}}{{with .Data}}
+<p><a href="{{.Search.To "messages"}}">Back to messages</a></p>
+<h1 class="subject">{{.Subject}}</h1>
+<dl class="headers"><dt>From</dt><dd>{{.From}}</dd><dt>To</dt><dd>{{.To}}</dd>{{if .Cc}}<dt>Cc</dt><dd>{{.Cc}}</dd>{{end}}<dt>Date</dt><dd>{{datetime .Date}}</dd></dl>
+<h2>Match other messages by</h2>
+{{- $s := .Search}}
+<table class="traits"><tbody>{{range .Traits}}
+<tr><th scope="row">{{.Label}}</th><td>{{.Value}}</td><td><a href="{{($s.And .Term).To "messages"}}">match</a> <a href="{{($s.AndNot .Term).To "messages"}}">leave out</a></td></tr>
+{{- end}}</tbody></table>
+<h2>Text</h2>
+<pre>{{or .Text "This message has no text."}}</pre>
+{{end}}{{end}}

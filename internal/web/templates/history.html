@@ -1,0 +1,5 @@
+{{define "main"}}<h1>History</h1>
+{{if .Data}}<table><thead><tr><th>When</th><th>Who</th><th>Tags</th><th class="n">Messages</th><th>State</th></tr></thead><tbody>
+{{range .Data}}<tr><td class="date"><a href="history/{{.ID}}">{{datetime .When}}</a></td><td>{{.Who}}</td><td>{{template "tags" .Tags}}</td><td class="n">{{number .Changed}}</td><td>{{.Status}}</td></tr>
+{{end}}</tbody></table>
+<p class="hint">The last 100 changes are kept.</p>{{else}}<p>Nothing has been tagged here yet.</p>{{end}}{{end}}

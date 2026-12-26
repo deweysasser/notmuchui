@@ -1,0 +1,23 @@
+{{define "main"}}{{with .Data}}
+<h1>Check the change</h1>
+{{template "conditions" .Search}}
+{{if $.Error}}<p><a href="{{.Search.To "messages"}}">Back to messages</a></p>{{else}}
+<p class="effect">{{template "tags" .Tags}}</p>
+<ul>
+{{if .Now}}<li><strong>{{number .Preview.Count}} {{plural .Preview.Count "message" "messages"}}</strong> now{{if eq .Preview.Count 0}}: nothing matches{{end}}. You can undo this.</li>{{end}}
+{{if .Rule}}<li><strong>New mail</strong> that matches, as the rule “{{.Name}}”.{{if not .Now}} {{number .Preview.Count}} {{plural .Preview.Count "message you have matches" "messages you have match"}}, and will not be changed.{{end}}</li>{{end}}
+</ul>
+<form class="change" method="post" action="apply">
+{{template "hidden-conditions" .Search}}
+<input type="hidden" name="add" value="{{.Add}}"><input type="hidden" name="remove" value="{{.Remove}}">
+{{if .Now}}<input type="hidden" name="now" value="1">{{end}}
+{{if .Rule}}<input type="hidden" name="rule" value="1"><input type="hidden" name="rid" value="{{.ID}}"><input type="hidden" name="name" value="{{.Name}}">{{end}}
+<input type="hidden" name="uuid" value="{{.Preview.UUID}}"><input type="hidden" name="revision" value="{{.Preview.Revision}}"><input type="hidden" name="count" value="{{.Preview.Count}}">
+{{if .Dangers}}<div class="danger">{{range .Dangers}}<p><strong>{{.Tag}}</strong>: {{.Why}}</p>{{end}}
+<label class="check"><input type="checkbox" name="confirmed" value="1" required> I want this for {{if .Now}}{{number .Preview.Count}} {{plural .Preview.Count "message" "messages"}}{{if .Rule}} and {{end}}{{end}}{{if .Rule}}all new mail that matches{{end}}</label></div>{{end}}
+<button{{if .Dangers}} class="risky"{{end}}>{{if .Now}}Tag {{number .Preview.Count}} {{plural .Preview.Count "message" "messages"}}{{if .Rule}} and save the rule{{end}}{{else}}Save the rule{{end}}</button>
+<a href="{{.Search.To "messages"}}">Cancel</a>
+</form>
+{{if .Messages}}<h2>{{if gt .Preview.Count (len .Messages)}}The newest {{len .Messages}} of them{{else}}What matches{{end}}</h2>
+<table class="messages"><tbody>{{range .Messages}}<tr><td class="date">{{date .Date}}</td><td class="from">{{name .From}}</td><td>{{.Subject}} {{range .Tags}}<span class="tag">{{.}}</span> {{end}}</td></tr>{{end}}</tbody></table>{{end}}
+{{end}}{{end}}{{end}}

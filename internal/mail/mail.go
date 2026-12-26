@@ -20,7 +20,8 @@ type Service interface {
 
 	// Apply starts a change and returns at once. Change reports its progress.
 	Apply(ctx context.Context, who string, r Request) (Change, error)
-	Undo(ctx context.Context, who, id string) (Change, error)
+	// Undo puts removed tags back, so it can need confirmation like Apply.
+	Undo(ctx context.Context, who, id string, confirmed bool) (Change, error)
 	Change(ctx context.Context, id string) (Change, error)
 	Changes(context.Context) ([]Change, error)
 

@@ -1,0 +1,161 @@
+package web
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+// User is someone who has signed in.
+type User struct {
+	Subject string
+	Name    string
+	Groups  []string
+	// Local is the only user of `notmuchui local`, who may use everything.
+	Local bool
+}
+
+// store keeps values under random keys for a while. It lives in memory, so a
+// restart signs everyone out.
+type store[T any] struct {
+	life  time.Duration
+	limit int
+	mu    sync.Mutex
+	m     map[[32]byte]entry[T]
+}
+
+type entry[T any] struct {
+	value T
+	end   time.Time
+}
+
+// put returns the key. It gives "" when the store is full.
+func (s *store[T]) put(v T) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	if len(s.m) >= s.limit {
+		for k, e := range s.m {
+			if now.After(e.end) {
+				delete(s.m, k)
+			}
+		}
+		if len(s.m) >= s.limit {
+			return ""
+		}
+	}
+	if s.m == nil {
+		s.m = map[[32]byte]entry[T]{}
+	}
+	key := rand.Text() + rand.Text()
+	s.m[sha256.Sum256([]byte(key))] = entry[T]{v, now.Add(s.life)}
+	return key
+}
+
+func (s *store[T]) get(key string) (T, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.m[sha256.Sum256([]byte(key))]
+	if !ok || time.Now().After(e.end) {
+		var none T
+		return none, false
+	}
+	return e.value, true
+}
+
+func (s *store[T]) take(key string) (T, bool) {
+	v, ok := s.get(key)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.m, sha256.Sum256([]byte(key)))
+	return v, ok
+}
+
+// cookie names have the __Host- prefix where browsers allow it, which keeps
+// other sites on the same domain from setting them.
+func (s *Site) cookieName(name string) string {
+	if s.secure {
+		return "__Host-" + name
+	}
+	return name
+}
+
+func (s *Site) setCookie(w http.ResponseWriter, name, value string, life time.Duration) {
+	age := int(life.Seconds())
+	if value == "" {
+		age = -1
+	}
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: "/", MaxAge: age,
+		Secure: s.secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+}
+
+func (s *Site) cookie(r *http.Request, name string) string {
+	c, err := r.Cookie(s.cookieName(name))
+	if err != nil {
+		return ""
+	}
+	return c.Value
+}
+
+const sessionCookie, loginCookie = "notmuchui", "notmuchui-login"
+
+func (s *Site) user(r *http.Request) (User, bool) { return s.sessions.get(s.cookie(r, sessionCookie)) }
+
+func (s *Site) signIn(w http.ResponseWriter, r *http.Request, u User, next string) {
+	key := s.sessions.put(u)
+	if key == "" {
+		s.fail(w, r, http.StatusServiceUnavailable, "Too many people are signed in.")
+		return
+	}
+	s.setCookie(w, sessionCookie, key, s.sessions.life)
+	http.Redirect(w, r, safeNext(next), http.StatusSeeOther)
+}
+
+func (s *Site) logout(w http.ResponseWriter, r *http.Request) {
+	s.sessions.take(s.cookie(r, sessionCookie))
+	s.setCookie(w, sessionCookie, "", 0)
+	http.Redirect(w, r, "/signed-out", http.StatusSeeOther)
+}
+
+func (s *Site) signedOut(w http.ResponseWriter, _ *http.Request) {
+	s.render(w, http.StatusOK, "signedout", view{Title: "Signed out"})
+}
+
+// askLogin sends the browser to sign in, and back to the page if it was one.
+func (s *Site) askLogin(w http.ResponseWriter, r *http.Request) {
+	next := "/"
+	if r.Method == http.MethodGet {
+		next = r.URL.RequestURI()
+	}
+	http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
+}
+
+// safeNext allows only paths on this site.
+func safeNext(next string) string {
+	u, err := url.Parse(next)
+	if err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") ||
+		strings.ContainsAny(next, "\\\r\n\t") || len(next) > 8000 {
+		return "/"
+	}
+	return next
+}
+
+// login starts signing in.
+func (s *Site) login(w http.ResponseWriter, r *http.Request) {
+	next := r.URL.Query().Get("next")
+	if s.cfg.LocalToken == "" {
+		s.startOIDC(w, r, safeNext(next))
+		return
+	}
+	token := r.URL.Query().Get("token")
+	if subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.LocalToken)) != 1 {
+		s.fail(w, r, http.StatusForbidden, "Open the address that notmuchui printed when it started.")
+		return
+	}
+	s.signIn(w, r, User{Name: "local", Local: true}, next)
+}

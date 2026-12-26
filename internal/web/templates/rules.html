@@ -1,0 +1,20 @@
+{{define "main"}}{{with .Data}}
+<h1>Rules</h1>
+{{if .Rules}}<p class="sub">These tag new mail, in this order.</p>
+<ol class="rules">{{range .Rules}}
+<li{{if not .On}} class="off"{{end}}><h2>{{.Name}}{{if not .On}} <span class="muted">(off)</span>{{end}}</h2>
+{{if .Broken}}<p class="error">This rule is not used, as notmuch rejects it. {{.Broken}}</p>{{end}}
+{{template "conditions" .Search}}
+<p class="effect">{{template "tags" .Tags}}</p>
+<p class="hint"><a href="{{.Search.To "messages"}}">{{number .Matches}} {{plural .Matches "message matches" "messages match"}} now</a>. {{.Who}}, {{date .When}}</p>
+<div class="row"><a class="button quiet" href="rules/edit?id={{.ID}}">Edit</a>
+<a class="button quiet" href="{{rulelink .Rule true}}">Tag existing mail</a>
+<form method="post" action="rules/turn"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Turn {{if .On}}off{{else}}on{{end}}</button></form>
+<form method="post" action="rules/move"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet" name="up" value="1">Move up</button> <button class="quiet" name="down" value="1">Move down</button></form>
+<form method="post" action="rules/drop"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Delete</button></form></div>
+</li>{{end}}</ol>
+{{else}}<p>There are no rules. <a href="messages">Search for messages</a>, and choose “new mail that matches” when you tag them.</p>{{end}}
+<details class="hint"><summary>When rules run</summary><p>The archive's index job must run them after it finds new mail, and before it removes the tag <code>{{.Info.NewTag}}</code>:</p>
+<pre>notmuch tag --batch --input={{.Info.RulesFile}}</pre>
+<p>If the job does not do this yet, rules are stored but have no effect.</p></details>
+{{end}}{{end}}
