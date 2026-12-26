@@ -116,7 +116,8 @@ func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
 	address := "http://" + listener.Addr().String()
 	token := rand.Text()
 	site, err := web.New(web.Config{PublicURL: address, LocalToken: token,
-		Archives: []web.Archive{{Name: "mail", Title: "Mail", Service: a}}}, log)
+		// The name is part of the address, and unknown to other servers here.
+		Archives: []web.Archive{{Name: "mail-" + strings.ToLower(rand.Text()), Title: "Mail", Service: a}}}, log)
 	if err != nil {
 		return err
 	}

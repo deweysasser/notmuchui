@@ -281,6 +281,24 @@ func TestBadSignIns(t *testing.T) {
 	if status, _ := s.get(s.browser(), "/oidc/callback?code=c&state=x"); status != http.StatusBadRequest {
 		t.Error(status)
 	}
+	// A sign-in that was begun by someone else, or is old, is not accepted.
+	c := s.browser()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	s.get(c, "/login")
+	if status, _ := s.get(c, "/oidc/callback?code=c&state=x"); status != http.StatusBadRequest {
+		t.Error(status)
+	}
+	site, err := New(Config{PublicURL: "https://x.example", OIDC: &OIDC{}}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := site.sealLogin(login{State: "s", End: time.Now().Add(-time.Second)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := site.openLogin(old); ok {
+		t.Error("accepted an old sign-in")
+	}
 	// Groups that are only in the user's details, which must be the same user's.
 	s.p.next = map[string]any{"sub": "al"}
 	s.p.info = map[string]any{"sub": "al", "groups": []string{"a"}}
@@ -306,6 +324,11 @@ func TestLocalToken(t *testing.T) {
 	s, err := New(Config{PublicURL: "http://127.0.0.1:1", LocalToken: "secret", Archives: []Archive{{Name: "m", Service: noMail{}}}}, zerolog.Nop())
 	if err != nil {
 		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/login?token=secret", nil))
+	if c := w.Result().Cookies(); w.Header().Get("Location") != "/a/m/" || len(c) != 1 || c[0].Path != "/a/m/" {
+		t.Errorf("%v %v", w.Header(), c)
 	}
 	for path, want := range map[string]int{"/login": 403, "/login?token=": 403, "/login?token=x": 403, "/login?token=secret": 303, "/oidc/callback": 404} {
 		w := httptest.NewRecorder()

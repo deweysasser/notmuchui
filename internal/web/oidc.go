@@ -2,8 +2,12 @@ package web
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -29,8 +33,45 @@ type OIDC struct {
 	provider *oidc.Provider
 }
 
-// login is a sign-in that is under way.
-type login struct{ state, nonce, verifier, next string }
+// login is a sign-in that is under way. The browser keeps it, sealed, so that
+// nobody can fill the server with sign-ins that are never finished.
+type login struct {
+	State, Nonce, Verifier, Next string
+	End                          time.Time
+}
+
+const loginLife = 10 * time.Minute
+
+func newSeal() (cipher.AEAD, error) {
+	key := make([]byte, 32)
+	_, _ = rand.Read(key) // never fails
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func (s *Site) sealLogin(l login) (string, error) {
+	plain, err := json.Marshal(l)
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(s.seal.Seal(nil, nil, plain, nil)), nil
+}
+
+func (s *Site) openLogin(cookie string) (login, bool) {
+	var l login
+	sealed, err := base64.RawURLEncoding.DecodeString(cookie)
+	if err != nil {
+		return l, false
+	}
+	plain, err := s.seal.Open(nil, nil, sealed, nil)
+	if err != nil || json.Unmarshal(plain, &l) != nil {
+		return l, false
+	}
+	return l, time.Now().Before(l.End)
+}
 
 func (o *OIDC) context(ctx context.Context) context.Context {
 	c := o.Client
@@ -65,7 +106,7 @@ func (o *OIDC) finish(ctx context.Context, l login, code string) (User, error) {
 		return u, err
 	}
 	ctx = o.context(ctx)
-	token, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(l.verifier))
+	token, err := cfg.Exchange(ctx, code, oauth2.VerifierOption(l.Verifier))
 	if err != nil {
 		return u, errors.New("the code was not accepted")
 	}
@@ -77,7 +118,7 @@ func (o *OIDC) finish(ctx context.Context, l login, code string) (User, error) {
 	if err != nil {
 		return u, errors.New("the ID token is not valid")
 	}
-	if subtle.ConstantTimeCompare([]byte(id.Nonce), []byte(l.nonce)) != 1 {
+	if subtle.ConstantTimeCompare([]byte(id.Nonce), []byte(l.Nonce)) != 1 {
 		return u, errors.New("the nonce is wrong")
 	}
 	claims := map[string]any{}
@@ -116,14 +157,14 @@ func (s *Site) startOIDC(w http.ResponseWriter, r *http.Request, next string) {
 		s.fail(w, r, http.StatusServiceUnavailable, "The sign-in service cannot be reached. Try again shortly.")
 		return
 	}
-	l := login{state: rand.Text(), nonce: rand.Text(), verifier: oauth2.GenerateVerifier(), next: next}
-	key := s.logins.put(l)
-	if key == "" {
-		s.fail(w, r, http.StatusServiceUnavailable, "Too many people are signing in. Try again in a few minutes.")
+	l := login{State: rand.Text(), Nonce: rand.Text(), Verifier: oauth2.GenerateVerifier(), Next: next, End: time.Now().Add(loginLife)}
+	sealed, err := s.sealLogin(l)
+	if err != nil {
+		s.fail(w, r, http.StatusInternalServerError, "Something went wrong here.")
 		return
 	}
-	s.setCookie(w, loginCookie, key, s.logins.life)
-	http.Redirect(w, r, cfg.AuthCodeURL(l.state, oidc.Nonce(l.nonce), oauth2.S256ChallengeOption(l.verifier)), http.StatusSeeOther)
+	s.setCookie(w, loginCookie, sealed, loginLife)
+	http.Redirect(w, r, cfg.AuthCodeURL(l.State, oidc.Nonce(l.Nonce), oauth2.S256ChallengeOption(l.Verifier)), http.StatusSeeOther)
 }
 
 func (s *Site) callback(w http.ResponseWriter, r *http.Request) {
@@ -131,10 +172,10 @@ func (s *Site) callback(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "There is no such page.")
 		return
 	}
-	l, ok := s.logins.take(s.cookie(r, loginCookie))
+	l, ok := s.openLogin(s.cookie(r, loginCookie))
 	s.setCookie(w, loginCookie, "", 0)
 	q := r.URL.Query()
-	if !ok || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(l.state)) != 1 {
+	if !ok || subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(l.State)) != 1 {
 		s.fail(w, r, http.StatusBadRequest, "That sign-in has expired. Go to the start page to try again.")
 		return
 	}
@@ -149,5 +190,5 @@ func (s *Site) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info().Str("user", u.Name).Msg("signed in")
-	s.signIn(w, r, u, l.next)
+	s.signIn(w, r, u, l.Next)
 }

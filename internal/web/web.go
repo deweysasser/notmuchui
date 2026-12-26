@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"crypto/cipher"
 	"embed"
 	"errors"
 	"html/template"
@@ -55,9 +56,12 @@ type Site struct {
 	log      zerolog.Logger
 	secure   bool
 	sessions store[User]
-	logins   store[login]
-	pages    map[string]*template.Template
-	handler  http.Handler
+	seal     cipher.AEAD // of sign-ins under way
+	// cookiePath is narrow in local mode: cookies ignore ports, so with "/"
+	// every other server on this machine would be sent the session.
+	cookiePath string
+	pages      map[string]*template.Template
+	handler    http.Handler
 }
 
 func New(cfg Config, log zerolog.Logger) (*Site, error) {
@@ -69,8 +73,17 @@ func New(cfg Config, log zerolog.Logger) (*Site, error) {
 		return nil, errors.New("the public URL must be like https://mail.example.org, without a path")
 	}
 	s := &Site{cfg: cfg, log: log, secure: public.Scheme == "https",
-		sessions: store[User]{life: 12 * time.Hour, limit: 10000},
-		logins:   store[login]{life: 10 * time.Minute, limit: 1000}}
+		sessions:   store[User]{life: 12 * time.Hour, limit: 10000},
+		cookiePath: "/"}
+	if s.seal, err = newSeal(); err != nil {
+		return nil, err
+	}
+	if cfg.LocalToken != "" {
+		if len(cfg.Archives) != 1 {
+			return nil, errors.New("a local site has one archive")
+		}
+		s.cookiePath = "/a/" + url.PathEscape(cfg.Archives[0].Name) + "/"
+	}
 	if cfg.OIDC != nil && !s.secure {
 		return nil, errors.New("the public URL must use https")
 	}

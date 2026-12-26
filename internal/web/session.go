@@ -68,12 +68,10 @@ func (s *store[T]) get(key string) (T, bool) {
 	return e.value, true
 }
 
-func (s *store[T]) take(key string) (T, bool) {
-	v, ok := s.get(key)
+func (s *store[T]) drop(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.m, sha256.Sum256([]byte(key)))
-	return v, ok
 }
 
 // cookie names have the __Host- prefix where browsers allow it, which keeps
@@ -90,7 +88,7 @@ func (s *Site) setCookie(w http.ResponseWriter, name, value string, life time.Du
 	if value == "" {
 		age = -1
 	}
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: "/", MaxAge: age,
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: s.cookiePath, MaxAge: age,
 		Secure: s.secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 
@@ -117,7 +115,7 @@ func (s *Site) signIn(w http.ResponseWriter, r *http.Request, u User, next strin
 }
 
 func (s *Site) logout(w http.ResponseWriter, r *http.Request) {
-	s.sessions.take(s.cookie(r, sessionCookie))
+	s.sessions.drop(s.cookie(r, sessionCookie))
 	s.setCookie(w, sessionCookie, "", 0)
 	http.Redirect(w, r, "/signed-out", http.StatusSeeOther)
 }
@@ -139,7 +137,7 @@ func (s *Site) askLogin(w http.ResponseWriter, r *http.Request) {
 func safeNext(next string) string {
 	u, err := url.Parse(next)
 	if err != nil || u.IsAbs() || u.Host != "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") ||
-		strings.ContainsAny(next, "\\\r\n\t") || len(next) > 8000 {
+		strings.ContainsAny(next, "\\\r\n\t") || len(next) > 2000 {
 		return "/"
 	}
 	return next
@@ -147,9 +145,8 @@ func safeNext(next string) string {
 
 // login starts signing in.
 func (s *Site) login(w http.ResponseWriter, r *http.Request) {
-	next := r.URL.Query().Get("next")
 	if s.cfg.LocalToken == "" {
-		s.startOIDC(w, r, safeNext(next))
+		s.startOIDC(w, r, safeNext(r.URL.Query().Get("next")))
 		return
 	}
 	token := r.URL.Query().Get("token")
@@ -157,5 +154,5 @@ func (s *Site) login(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusForbidden, "Open the address that notmuchui printed when it started.")
 		return
 	}
-	s.signIn(w, r, User{Name: "local", Local: true}, next)
+	s.signIn(w, r, User{Local: true}, s.cookiePath)
 }
