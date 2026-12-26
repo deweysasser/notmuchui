@@ -1,0 +1,4 @@
+/notmuchui
+/dist
+*.test
+*.out

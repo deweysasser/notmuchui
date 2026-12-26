@@ -1,6 +1,6 @@
 # notmuchui: design
 
-Status: draft, awaiting approval. Decisions marked **[user]** were made by the
+Status: approved 2026-12-26. Decisions marked **[user]** were made by the
 user; everything else is the author's call and can be changed.
 
 ## Intent
@@ -73,7 +73,7 @@ Nothing else is reachable; there is no "run this command".
 |---|---|
 | summary | `count`, `search --output=tags`, `count --batch` for the tag counts |
 | senders | `address --output=sender --output=count --deduplicate=address --format=json` |
-| messages | `show --format=json --body=false --entire-thread=false --limit --offset` |
+| messages | `search --output=messages --sort=newest-first --limit --offset`, then `show --body=false` for those IDs, as `show` alone pages by thread |
 | message | `show --format=json` for one ID |
 | preview | `count --lastmod` and the first messages |
 | tag, undo | `tag`, `tag --batch` |
@@ -119,11 +119,17 @@ mail, which goes through the same preview.
 
 ## Behaviour that must be right
 
+**Hidden mail is counted.** `count` leaves out mail with `search.exclude_tags`,
+but `tag` changes it. Everything here uses `--exclude=false`, so numbers can be
+higher than on the command line, and what is shown is what is tagged.
+
 **Combining queries.** User text is never pasted into a larger query. Joining
 `tag:new and (` + text + `)` lets a stray `) or (` widen the match, which was
 seen with notmuch 0.38.3. Combinations use s-expressions with the text inside
 `(infix "…")`, which both programs keep contained. The helper refuses to start
-if the program lacks `built_with.sexp_queries`.
+if the program lacks `built_with.sexp_queries`. `*` becomes `()`, as `(infix "*")`
+matches nothing in notmuch. A query is a list of terms, each included or
+excluded, and each term is one `infix`.
 
 **Tag what was previewed.** The preview returns the database's UUID and
 revision. Applying adds `(lastmod * REVISION)`, so mail that arrived or changed
@@ -131,6 +137,13 @@ since is left out. If fewer match than were shown, the page says how many and
 why. If the UUID changed, the preview must be repeated.
 
 **An empty query is refused** for tagging; `*` must be typed.
+
+**Tags with `"` or `\` are refused**, as notmuch 0.38.3 writes a broken query
+for them.
+
+**File names.** With `maildir.synchronize_flags`, notmuch renames files when
+flags such as `unread` change. That is left to notmuch, so the helper's user
+must then be able to write the mail.
 
 **Undo.** Before a change, the helper stores for each tag the IDs of the
 messages it will really change. Undo reverses just those. The last 100 changes
@@ -155,7 +168,7 @@ and any rules the site keeps elsewhere are untouched. The tag marking new mail
 is configurable.
 
 - The file is replaced atomically.
-- notmuch stops at the first broken line, so every rule is checked by running
+- notmuch stops at the first broken line and notmuchmore goes on, so every rule is checked by running
   it as a `count` before it is saved, and the whole file is checked again when
   the notmuch program changes.
 - The index job must treat a failure of this file as a warning, not stop.
@@ -171,8 +184,15 @@ is configurable.
   strict Content-Security-Policy, no remote content, links not clickable. A
   message with only HTML is shown as text extracted from it.
 - Logs hold user, archive, operation and count. No subjects, addresses,
-  queries or tokens.
+  queries or tokens. notmuch's error text can hold the query, so it goes to the
+  user but not to the log.
 - Helpers accept only values that fit the operation, and cap request sizes.
+
+## Trying it without a login
+
+`notmuchui local` runs both parts in one process for the current user, on
+loopback only, and prints an address with a one-time token. It is for trying the
+program over an SSH tunnel.
 
 ## Technology
 
