@@ -134,6 +134,15 @@ func TestReading(t *testing.T) {
 		if got := check(s.Messages(ctx, terms(mail.Phrase("subject", `chaos, "your order" (or) not`)), 0, 9)); got.Total != 1 {
 			t.Errorf("%+v", got)
 		}
+		h.Add("one", "exchange@x", "Ex </O=CORP/CN=EX>", "/etc/passwd", "")
+		h.Run("new", "--quiet")
+		h.Run("tag", "--query=sexp", "+/a.b", "--", `(id "exchange@x")`)
+		h.Run("tag", "--query=sexp", "+/acb", "--", `(id "shop1@x")`)
+		for _, q := range []string{mail.Phrase("from", "/O=CORP/CN=EX"), mail.Phrase("subject", "/etc/passwd"), mail.Phrase("tag", "/a.b")} {
+			if p := check(s.Messages(ctx, terms(q), 0, 9)); p.Total != 1 || p.Messages[0].ID != "exchange@x" {
+				t.Errorf("%s: %+v", q, p)
+			}
+		}
 		m := check(s.Message(ctx, `odd%20"id\@x`))
 		if m.Subject != "<script>alert(1)</script> & more" || !strings.Contains(m.Text, "body of odd") {
 			t.Errorf("%+v", m)
