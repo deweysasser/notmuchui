@@ -465,6 +465,16 @@ func TestPhrasesFindTheirMessage(t *testing.T) {
 				}
 			}
 		}
+		// Values with no words must not match everything.
+		h.Add("one", "slash@x", "<///>", "///", "")
+		h.Add("one", "dot@x", "<.>", "...", "")
+		h.Run("new", "--quiet")
+		for q, want := range map[string]int{mail.Phrase("from", "///"): 1, mail.Phrase("subject", "///"): 1, mail.Phrase("from", "."): 1,
+			mail.Phrase("subject", "..."): 1, mail.Phrase("from", "/"): 0, mail.Phrase("subject", ""): 0, mail.Part("subject", " "): 0} {
+			if p := check(a.Messages(t.Context(), terms(q), 0, 50)); p.Total != want {
+				t.Errorf("%s matches %d, not %d", q, p.Total, want)
+			}
+		}
 		if p := check(a.Messages(t.Context(), terms(mail.Part("subject", "なお知")), 0, 50)); p.Total != 1 {
 			t.Error(p.Total)
 		}
