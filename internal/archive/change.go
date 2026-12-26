@@ -168,32 +168,54 @@ func (a *Archive) apply(ctx context.Context, c mail.Change, expr string, p mail.
 	if now.UUID != p.UUID {
 		return mail.Conflict("The index was rebuilt since the preview. Nothing was changed; start again.")
 	}
-	t := touched{Added: map[string][]string{}, Removed: map[string][]string{}}
-	all := map[string]bool{}
-	find := func(into map[string][]string, tag, cond string) error {
-		ids, err := a.list(ctx, "search", "--output=messages", "--format=json", exclude, sexp, "--",
-			"(and "+expr+" "+cond+")")
-		into[tag] = ids
-		for _, id := range ids {
-			all[id] = true
-		}
+	search := func(expr string) ([]string, error) {
+		return a.list(ctx, "search", "--output=messages", "--format=json", exclude, sexp, "--", expr)
+	}
+	// Asked once: other programs may change messages from here on, which would
+	// take them out of a second answer.
+	matched, err := search(expr)
+	if err != nil {
 		return err
 	}
+	t := touched{Added: map[string][]string{}, Removed: map[string][]string{}}
+	all := map[string]bool{}
+	split := func(tag string) (with, without []string, err error) {
+		tagged, err := search(mail.TagExpr(tag))
+		has := map[string]bool{}
+		for _, id := range tagged {
+			has[id] = true
+		}
+		for _, id := range matched {
+			if has[id] {
+				with = append(with, id)
+			} else {
+				without = append(without, id)
+			}
+		}
+		return with, without, err
+	}
 	for _, tag := range c.Tags.Add {
-		if err := find(t.Added, tag, "(not "+mail.TagExpr(tag)+")"); err != nil {
+		if _, t.Added[tag], err = split(tag); err != nil {
 			return err
 		}
 	}
 	for _, tag := range c.Tags.Remove {
-		if err := find(t.Removed, tag, mail.TagExpr(tag)); err != nil {
+		if t.Removed[tag], _, err = split(tag); err != nil {
 			return err
+		}
+	}
+	for _, by := range []map[string][]string{t.Added, t.Removed} {
+		for _, ids := range by {
+			for _, id := range ids {
+				all[id] = true
+			}
 		}
 	}
 	// Stored before anything changes, so that a crash can be undone.
 	if err := saveJSON(a.touchedFile(c.ID), t); err != nil {
 		return err
 	}
-	if err := a.update(c.ID, func(c *mail.Change) { c.Matched, c.Changed = now.Count, len(all) }); err != nil {
+	if err := a.update(c.ID, func(c *mail.Change) { c.Matched, c.Changed = len(matched), len(all) }); err != nil {
 		return err
 	}
 	if len(all) == 0 {
