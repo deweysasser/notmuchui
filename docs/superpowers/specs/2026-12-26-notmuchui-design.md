@@ -80,9 +80,15 @@ Nothing else is reachable; there is no "run this command".
 | rules | list, save, enable, disable, reorder, delete |
 
 Every query is bounded in time and output size, and is stopped when the browser
-goes away. Changes are not stopped that way: they run to the end as jobs whose
-progress the page shows, one at a time per archive. They may wait for the index
-lock while the site's index job runs, and the page says so.
+goes away. Changes are not stopped that way: they run as jobs whose progress the
+page shows, one at a time per archive. They may wait for the index lock while
+the site's index job runs, and the page says so.
+
+A change fixes the IDs of its messages once, and then works in steps of 2,000:
+find which of these lack the tag, store that in the change's journal, tag them.
+So others get at the index in between, and when the helper is stopped it ends
+the step under way (or gives up after 15 seconds) and marks the change as
+interrupted. Undo reverses the journal, whatever was reached.
 
 On 199k messages the senders query over everything takes about 1 s and other
 queries well under that, so nothing is cached.
@@ -105,7 +111,17 @@ text of the message. Everything counts messages, not threads.
 sender, sender's domain, recipient, folder, attachment name, each tag, and the
 extra headers the archive's `index.header.*` settings make searchable. Each can
 be added or excluded, and the resulting query stays visible and editable.
-notmuch matches whole words, so a selection grows to whole words.
+notmuch matches whole words, so a selection grows to whole words. Words over 64
+bytes are not indexed; for those a regular expression is used.
+
+Such text was written by whoever sent the mail, and quoting does not contain it:
+notmuch 0.38 also ends quotes at curly ones, and reads `subject:"(date:1970..)"`
+as a query of its own. So only letters, digits and single signs between them are
+kept, and anything else becomes a space or an escaped regular expression. Tests
+check this with random hostile values in both programs.
+
+A sender's address matches by its words, so `bob@example.net` also finds
+`jim-bob@example.net`. The pages list the senders found when there are several.
 
 **Tagging.** With a query in place: tags to add, tags to remove, the count, a
 sample of the matches, and two boxes: "tag these now" and "also apply to new
@@ -176,14 +192,15 @@ is configurable.
 - The file is replaced atomically.
 - notmuch stops at the first broken line and notmuchmore goes on, so every rule is checked by running
   it as a `count` before it is saved, and the whole file is checked again when
-  the notmuch program changes.
+  the notmuch program changes. If the archive does not answer, the old file stays.
 - The index job must treat a failure of this file as a warning, not stop.
 - Rules act on new mail only. Editing or deleting one changes no existing tags.
 
 ## Security
 
 - OIDC code flow with PKCE; `state` and `nonce` checked. Users are identified by
-  issuer and `sub`; groups are taken at login; sessions last 12 hours.
+  issuer and `sub`; groups are taken at login; sessions last 12 hours,
+  at most 20 for a user, and only for users with an archive.
 - `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Lax`; cross-origin writes
   refused; no change happens on a GET.
 - Mail content is hostile: escaped by `html/template`, shown as text only,
