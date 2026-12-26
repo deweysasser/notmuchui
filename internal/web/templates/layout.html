@@ -23,7 +23,7 @@
 <a class="brand" href="/">Mail</a>
 {{- end}}
 {{- if .User}}
-<form class="user" method="post" action="/logout"><span>{{.User}}</span><button class="quiet">Sign out</button></form>
+<form class="user" method="post" action="{{with .Archive}}/a/{{.Name}}{{end}}/logout"><span>{{.User}}</span><button class="quiet">Sign out</button></form>
 {{- end}}
 </header>
 <main>

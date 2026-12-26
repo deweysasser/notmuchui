@@ -330,6 +330,19 @@ func TestLocalToken(t *testing.T) {
 	if c := w.Result().Cookies(); w.Header().Get("Location") != "/a/m/" || len(c) != 1 || c[0].Path != "/a/m/" {
 		t.Errorf("%v %v", w.Header(), c)
 	}
+	// Signing out ends the session, not just the cookie.
+	cookie := w.Result().Cookies()[0]
+	for _, step := range []struct {
+		method, path string
+		want         int
+	}{{"GET", "/a/m/", 200}, {"POST", "/a/m/logout", 303}, {"GET", "/a/m/", 303}} {
+		r := httptest.NewRequest(step.method, step.path, nil)
+		r.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		if s.ServeHTTP(w, r); w.Code != step.want {
+			t.Errorf("%s: %d", step.path, w.Code)
+		}
+	}
 	for path, want := range map[string]int{"/login": 403, "/login?token=": 403, "/login?token=x": 403, "/login?token=secret": 303, "/oidc/callback": 404} {
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
@@ -446,4 +459,19 @@ func TestJourney(t *testing.T) {
 			t.Error("a GET can change tags", status)
 		}
 	})
+}
+
+func TestSessionsPerUser(t *testing.T) {
+	s := store[int]{life: time.Hour, limit: 100}
+	other := s.put("other", -1)
+	var keys []string
+	for i := range 500 {
+		keys = append(keys, s.put("one", i))
+	}
+	if v, ok := s.get(other); !ok || v != -1 || len(s.m) != perOwner+1 {
+		t.Error("one user fills the store")
+	}
+	if _, ok := s.get(keys[499]); !ok {
+		t.Error("the newest session is gone")
+	}
 }

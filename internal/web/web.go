@@ -104,7 +104,9 @@ func New(cfg Config, log zerolog.Logger) (*Site, error) {
 	mux.HandleFunc("POST /logout", s.logout)
 	mux.HandleFunc("GET /{$}", s.home)
 	for pattern, h := range map[string]page{
-		"GET /a/{archive}/{$}":          (*request).start,
+		"GET /a/{archive}/{$}": (*request).start,
+		// Here too, as the cookie of a local session is only sent below /a/.
+		"POST /a/{archive}/logout":      func(r *request) error { s.logout(r.w, r.Request); return nil },
 		"GET /a/{archive}/senders":      (*request).senders,
 		"GET /a/{archive}/messages":     (*request).messages,
 		"GET /a/{archive}/message":      (*request).message,
@@ -224,6 +226,17 @@ func (s *Site) inArchive(p page) http.HandlerFunc {
 	}
 }
 
+// archives are those the user may use. A session is only for users with one.
+func (s *Site) archives(u User) []Archive {
+	var mine []Archive
+	for _, a := range s.cfg.Archives {
+		if a.allows(u) {
+			mine = append(mine, a)
+		}
+	}
+	return mine
+}
+
 // home goes to the user's archive, or lets them choose.
 func (s *Site) home(w http.ResponseWriter, r *http.Request) {
 	u, ok := s.user(r)
@@ -231,15 +244,8 @@ func (s *Site) home(w http.ResponseWriter, r *http.Request) {
 		s.askLogin(w, r)
 		return
 	}
-	var mine []Archive
-	for _, a := range s.cfg.Archives {
-		if a.allows(u) {
-			mine = append(mine, a)
-		}
-	}
+	mine := s.archives(u)
 	switch len(mine) {
-	case 0:
-		s.fail(w, r, http.StatusForbidden, "You are signed in as "+u.Name+", but no archive is set up for you.")
 	case 1:
 		http.Redirect(w, r, "/a/"+url.PathEscape(mine[0].Name)+"/", http.StatusSeeOther)
 	default:
