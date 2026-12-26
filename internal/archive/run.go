@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/deweysasser/notmuchui/internal/mail"
@@ -15,7 +16,8 @@ import (
 
 const (
 	readTime   = time.Minute
-	changeTime = 2 * time.Hour // may wait for the index job
+	changeTime = 2 * time.Hour // for one step, which may wait for the index job
+	stopTime   = 15 * time.Second
 	maxOutput  = 256 << 20
 	maxErrText = 2000
 )
@@ -28,6 +30,8 @@ func (a *Archive) run(ctx context.Context, stdin []byte, partial bool, args ...s
 	if a.cfg.NotmuchConfig != "" {
 		cmd.Env = append(cmd.Env, "NOTMUCH_CONFIG="+a.cfg.NotmuchConfig)
 	}
+	// Ctrl-C in a terminal must not reach it: a change is finished or stopped here.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 5 * time.Second
 	cmd.Stdin = bytes.NewReader(stdin)
 	var stderr capped

@@ -138,11 +138,13 @@ type Change struct {
 	Tags   Tags      `json:"tags"`
 	Status Status    `json:"status"`
 	// Shown is the count in the preview, Matched how many of those were still
-	// unchanged, and Changed how many got or lost a tag.
-	Shown   int    `json:"shown"`
-	Matched int    `json:"matched"`
-	Changed int    `json:"changed"`
-	Error   string `json:"error,omitempty"`
+	// unchanged, and Changed how many got or lost a tag. Finished is how many
+	// of those matched are dealt with.
+	Shown    int    `json:"shown"`
+	Matched  int    `json:"matched"`
+	Changed  int    `json:"changed"`
+	Finished int    `json:"finished"`
+	Error    string `json:"error,omitempty"`
 }
 
 // Busy says whether the change is still on its way.

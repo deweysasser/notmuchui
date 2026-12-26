@@ -1,10 +1,14 @@
 [Unit]
 Description=notmuchui helper for the archive %i
 Requires=notmuchui-archive@%i.socket
+# Keep trying, for example until the disk with the index is there.
+StartLimitIntervalSec=0
 
 [Service]
 # Set for each archive with `systemctl edit notmuchui-archive@NAME.service`:
 #   User=, Group=      who owns the index and the mail, if not a user named %i
+#   UMask=             as the index job has it. notmuch replaces files of the index,
+#                      so with 0007 only the owner and the group can read it after.
 #   ReadWritePaths=    the index, and the mail if maildir.synchronize_flags is on
 #   Environment=       NOTMUCH_CONFIG=...
 #   ExecStart=         an empty line, then the command with other options
@@ -15,8 +19,9 @@ StateDirectory=notmuchui/%i
 StateDirectoryMode=0750
 ExecStart=/usr/local/bin/notmuchui archive --program notmuch
 Restart=on-failure
-# A change that is under way is finished first.
-TimeoutStopSec=15min
+RestartSec=10s
+# Changes stop between steps and are marked as interrupted.
+TimeoutStopSec=1min
 KillMode=mixed
 NoNewPrivileges=yes
 CapabilityBoundingSet=
@@ -30,3 +35,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_UNIX
 SystemCallFilter=@system-service
+
+[Install]
+# So that the rules are checked after each start, also if nobody visits.
+WantedBy=multi-user.target

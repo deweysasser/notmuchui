@@ -3,7 +3,9 @@ package archive
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -20,7 +22,8 @@ const (
 	undoLine    = 500 // messages per line of a batch
 )
 
-// touched holds the messages that got or lost each tag, which undo needs.
+// touched holds the messages of one step that got or lost each tag, which undo
+// needs. The journal of a change has one per line.
 type touched struct {
 	Added   map[string][]string `json:"added"`
 	Removed map[string][]string `json:"removed"`
@@ -37,12 +40,16 @@ func (a *Archive) loadChanges() error {
 	slices.Sort(files)
 	for _, f := range files {
 		var c mail.Change
-		if err := loadJSON(f, &c); err != nil {
-			return err
+		if err := loadJSON(f, &c); err != nil || c.ID+".json" != filepath.Base(f) {
+			// Not worth losing the archive for.
+			a.log.Error().Err(err).Str("file", f).Msg("a damaged change is set aside")
+			if err := os.Rename(f, f+".bad"); err != nil {
+				return err
+			}
+			continue
 		}
 		if c.Busy() {
-			c.Status = mail.Interrupted
-			c.Error = "notmuchui was stopped while this was under way, so part of it may be missing."
+			interrupted(&c)
 			if err := saveJSON(f, c); err != nil {
 				return err
 			}
@@ -128,24 +135,31 @@ func (a *Archive) prune() {
 	}
 }
 
+var errStopped = errors.New("stopped")
+
 // start runs a change once those before it are done. It does not depend on
 // the request that asked for it.
 func (a *Archive) start(id string, f func(context.Context) error, end mail.Status) {
 	a.jobs.Go(func() {
 		a.work.Lock()
 		defer a.work.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), changeTime)
-		defer cancel()
-		err := f(ctx)
-		if err != nil {
-			var known *mail.Error
-			if !errors.As(err, &known) {
-				a.log.Error().Err(err).Str("change", id).Msg("change failed")
-			}
+		err := a.ctx.Err()
+		if err == nil && !a.stopping() {
+			err = f(a.ctx)
+		} else {
+			err = errStopped
+		}
+		var known *mail.Error
+		if err != nil && !errors.As(err, &known) && !a.stopping() {
+			a.log.Error().Err(err).Str("change", id).Msg("change failed")
 		}
 		err = a.update(id, func(c *mail.Change) {
-			c.Status, c.Error = end, ""
-			if err != nil {
+			switch {
+			case err == nil:
+				c.Status, c.Error = end, ""
+			case errors.Is(err, errStopped) || a.ctx.Err() != nil:
+				interrupted(c)
+			default:
 				c.Status, c.Error = mail.Failed, mail.AsError(err).Text
 			}
 		})
@@ -153,6 +167,54 @@ func (a *Archive) start(id string, f func(context.Context) error, end mail.Statu
 			a.log.Error().Err(err).Str("change", id).Msg("cannot store the state of a change")
 		}
 	})
+}
+
+// interrupted marks a change that notmuchui did not finish.
+func interrupted(c *mail.Change) {
+	c.Error = "notmuchui was stopped while this was under way, so part of it may be missing."
+	if c.Status == mail.Undoing {
+		c.Error = "notmuchui was stopped while undoing this. Undo it again to finish."
+	} else if c.Changed == 0 {
+		c.Error = "notmuchui was stopped before this began. Nothing was changed."
+	}
+	c.Status = mail.Interrupted
+}
+
+func (a *Archive) stopping() bool {
+	select {
+	case <-a.stop:
+		return true
+	default:
+		return false
+	}
+}
+
+// search returns the IDs of messages, for changes, which may take long.
+func (a *Archive) search(ctx context.Context, expr string) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, changeTime)
+	defer cancel()
+	out, err := a.run(ctx, nil, false, "search", "--output=messages", "--format=json", exclude, sexp, "--", expr)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	return ids, decode(out, &ids)
+}
+
+// parts splits IDs so that a query for each part fits in an argument, which
+// Linux limits to 128 KiB.
+func parts(ids []string) [][]string {
+	var out [][]string
+	size := 0
+	for _, id := range ids {
+		n := len(mail.IDExpr(id)) + 1
+		if len(out) == 0 || size+n > 100<<10 || len(out[len(out)-1]) >= undoLine {
+			out, size = append(out, nil), 0
+		}
+		out[len(out)-1] = append(out[len(out)-1], id)
+		size += n
+	}
+	return out
 }
 
 func (a *Archive) apply(ctx context.Context, c mail.Change, expr string, p mail.Preview) error {
@@ -168,60 +230,83 @@ func (a *Archive) apply(ctx context.Context, c mail.Change, expr string, p mail.
 	if now.UUID != p.UUID {
 		return mail.Conflict("The index was rebuilt since the preview. Nothing was changed; start again.")
 	}
-	search := func(expr string) ([]string, error) {
-		return a.list(ctx, "search", "--output=messages", "--format=json", exclude, sexp, "--", expr)
-	}
 	// Asked once: other programs may change messages from here on, which would
 	// take them out of a second answer.
-	matched, err := search(expr)
+	matched, err := a.search(ctx, expr)
 	if err != nil {
 		return err
 	}
+	matched = slices.DeleteFunc(matched, func(id string) bool { return mail.CheckID(id) != nil })
+	if err := a.update(c.ID, func(c *mail.Change) { c.Matched = len(matched) }); err != nil {
+		return err
+	}
+	journal, err := os.OpenFile(a.touchedFile(c.ID), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer journal.Close()
+	// In steps, so that others get at the index in between, and stopping loses
+	// little.
+	for step := range slices.Chunk(matched, a.cfg.Step) {
+		if a.stopping() {
+			return errStopped
+		}
+		t, n, err := a.plan(ctx, step, c.Tags)
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			// Stored before anything changes, so that a crash can be undone.
+			if err := json.NewEncoder(journal).Encode(t); err != nil {
+				return err
+			}
+			if err := journal.Sync(); err != nil {
+				return err
+			}
+			if err := a.update(c.ID, func(c *mail.Change) { c.Changed += n }); err != nil {
+				return err
+			}
+			if err := a.tag(ctx, t, false); err != nil {
+				return err
+			}
+		}
+		if err := a.update(c.ID, func(c *mail.Change) { c.Finished += len(step) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// plan finds which of the messages lack a tag to add or have one to remove,
+// and how many messages that are.
+func (a *Archive) plan(ctx context.Context, ids []string, tags mail.Tags) (touched, int, error) {
 	t := touched{Added: map[string][]string{}, Removed: map[string][]string{}}
 	all := map[string]bool{}
-	split := func(tag string) (with, without []string, err error) {
-		tagged, err := search(mail.TagExpr(tag))
+	for _, tag := range slices.Concat(tags.Add, tags.Remove) {
 		has := map[string]bool{}
-		for _, id := range tagged {
-			has[id] = true
-		}
-		for _, id := range matched {
-			if has[id] {
-				with = append(with, id)
-			} else {
-				without = append(without, id)
+		for _, part := range parts(ids) {
+			tagged, err := a.search(ctx, "(and "+mail.TagExpr(tag)+" "+anyID(part)+")")
+			if err != nil {
+				return t, 0, err
+			}
+			for _, id := range tagged {
+				has[id] = true
 			}
 		}
-		return with, without, err
-	}
-	for _, tag := range c.Tags.Add {
-		if _, t.Added[tag], err = split(tag); err != nil {
-			return err
-		}
-	}
-	for _, tag := range c.Tags.Remove {
-		if t.Removed[tag], _, err = split(tag); err != nil {
-			return err
-		}
-	}
-	for _, by := range []map[string][]string{t.Added, t.Removed} {
-		for _, ids := range by {
-			for _, id := range ids {
-				all[id] = true
+		add := slices.Contains(tags.Add, tag)
+		for _, id := range ids {
+			switch {
+			case add && !has[id]:
+				t.Added[tag] = append(t.Added[tag], id)
+			case !add && has[id]:
+				t.Removed[tag] = append(t.Removed[tag], id)
+			default:
+				continue
 			}
+			all[id] = true
 		}
 	}
-	// Stored before anything changes, so that a crash can be undone.
-	if err := saveJSON(a.touchedFile(c.ID), t); err != nil {
-		return err
-	}
-	if err := a.update(c.ID, func(c *mail.Change) { c.Matched, c.Changed = len(matched), len(all) }); err != nil {
-		return err
-	}
-	if len(all) == 0 {
-		return nil
-	}
-	return a.tag(ctx, t, false)
+	return t, len(all), nil
 }
 
 func (a *Archive) Undo(_ context.Context, who, id string, confirmed bool) (mail.Change, error) {
@@ -247,11 +332,26 @@ func (a *Archive) Undo(_ context.Context, who, id string, confirmed bool) (mail.
 	}
 	a.log.Info().Str("user", who).Str("change", id).Msg("undo")
 	a.start(id, func(ctx context.Context) error {
-		var t touched
-		if err := loadJSON(a.touchedFile(id), &t); err != nil {
+		f, err := os.Open(a.touchedFile(id))
+		if err != nil {
 			return err
 		}
-		return a.tag(ctx, t, true)
+		defer f.Close()
+		for d := json.NewDecoder(f); ; {
+			var t touched
+			err := d.Decode(&t)
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return nil // a step cut short was never begun
+			} else if err != nil {
+				return err
+			}
+			if a.stopping() {
+				return errStopped
+			}
+			if err := a.tag(ctx, t, true); err != nil {
+				return err
+			}
+		}
 	}, mail.Undone)
 	return c, nil
 }
@@ -264,6 +364,8 @@ func (a *Archive) tag(ctx context.Context, t touched, undo bool) error {
 	if len(batch) == 0 {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, changeTime)
+	defer cancel()
 	_, err := a.run(ctx, batch, false, "tag", "--batch", sexp)
 	return err
 }
