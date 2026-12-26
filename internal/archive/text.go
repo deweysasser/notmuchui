@@ -13,6 +13,7 @@ const maxText = 200_000
 type part struct {
 	Type     string          `json:"content-type"`
 	Filename string          `json:"filename"`
+	Place    string          `json:"content-disposition"`
 	Content  json.RawMessage `json:"content"`
 }
 
@@ -27,7 +28,9 @@ func readable(parts []part) (string, []string) {
 		for _, p := range parts {
 			if p.Filename != "" {
 				files = append(files, p.Filename)
-				continue
+				if p.Place == "attachment" || p.Type != "text/plain" {
+					continue
+				}
 			}
 			var s string
 			var sub []part
@@ -65,10 +68,12 @@ func readable(parts []part) (string, []string) {
 
 // plainest picks one of several forms of the same text.
 func plainest(parts []part) []part {
-	for _, p := range parts {
-		var s string
-		if p.Type == "text/plain" && json.Unmarshal(p.Content, &s) == nil && strings.TrimSpace(s) != "" {
-			return []part{p}
+	for _, kind := range []string{"text/plain", "text/html"} {
+		for _, p := range parts {
+			var s string
+			if p.Type == kind && json.Unmarshal(p.Content, &s) == nil && strings.TrimSpace(s) != "" {
+				return []part{p}
+			}
 		}
 	}
 	if len(parts) > 0 {

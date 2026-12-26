@@ -5,7 +5,7 @@
 {{template "conditions" .Search}}
 {{if .Busy}}<p>This page updates by itself. While the archive's index job runs, a change can take minutes. You can leave this page.</p>
 {{else}}
-{{if and (ne .Status "failed") (gt .Shown .Matched)}}<p>The preview showed {{number .Shown}}. {{$n := minus .Shown .Matched}}{{number $n}} {{plural $n "was" "were"}} changed or removed since, and left alone.</p>{{end}}
+{{if and (or (eq .Status "done") (eq .Status "undone")) (gt .Shown .Matched)}}<p>The preview showed {{number .Shown}}. {{$n := minus .Shown .Matched}}{{number $n}} {{plural $n "was" "were"}} changed or removed since, and left alone.</p>{{end}}
 {{if and (eq .Status "done") (gt .Matched .Changed)}}<p>{{$n := minus .Matched .Changed}}{{number $n}} {{plural $n "message" "messages"}} already had the right tags.</p>{{end}}
 {{if .CanUndo}}<form class="change" method="post" action="../undo"><input type="hidden" name="id" value="{{.ID}}">
 {{if .Dangers}}<div class="danger"><p>Undoing puts back:</p>{{range .Dangers}}<p><strong>{{.Tag}}</strong>: {{.Why}}</p>{{end}}<label class="check"><input type="checkbox" name="confirmed" value="1" required> I want this</label></div>{{end}}

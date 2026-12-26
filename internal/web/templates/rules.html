@@ -3,13 +3,13 @@
 {{if .Rules}}<p class="sub">These tag new mail, in this order.</p>
 <ol class="rules">{{range .Rules}}
 <li{{if not .On}} class="off"{{end}}><h2>{{.Name}}{{if not .On}} <span class="muted">(off)</span>{{end}}</h2>
-{{if .Broken}}<p class="error">This rule is not used, as notmuch rejects it. {{.Broken}}</p>{{end}}
+{{if .Broken}}<p class="error">This rule is not used, as it cannot work now. {{.Broken}}</p>{{end}}
 {{template "conditions" .Search}}
 <p class="effect">{{template "tags" .Tags}}</p>
 <p class="hint"><a href="{{.Search.To "messages"}}">{{number .Matches}} {{plural .Matches "message matches" "messages match"}} now</a>. {{.Who}}, {{date .When}}</p>
 <div class="row"><a class="button quiet" href="rules/edit?id={{.ID}}">Edit</a>
 <a class="button quiet" href="{{rulelink .Rule true}}">Tag existing mail</a>
-<form method="post" action="rules/turn"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Turn {{if .On}}off{{else}}on{{end}}</button></form>
+<form method="post" action="rules/turn"><input type="hidden" name="id" value="{{.ID}}">{{if .On}}<button class="quiet">Turn off</button>{{else}}<button class="quiet" name="on" value="1">Turn on</button>{{end}}</form>
 <form method="post" action="rules/move"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet" name="up" value="1">Move up</button> <button class="quiet" name="down" value="1">Move down</button></form>
 <form method="post" action="rules/drop"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Delete</button></form></div>
 </li>{{end}}</ol>

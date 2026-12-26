@@ -378,7 +378,7 @@ func TestJourney(t *testing.T) {
 		status, body = s.get(c, "/a/a/senders?q=tag:unread")
 		has("senders", status, body, "3 senders, 10 messages", "news@shop.example", `href="messages?q=tag%3Aunread&amp;q=from%3A%22news%40shop.example%22"`)
 		status, body = s.get(c, "/a/a/senders?find=BOB")
-		has("find", status, body, "1 sender, 2 messages")
+		has("find", status, body, "1 sender, 2 of 10 messages")
 		status, body = s.get(c, "/a/a/messages?q=from:eve")
 		has("hostile subject", status, body, "&lt;script&gt;alert(1)", "message?id=odd%2520%22id%5C%40x")
 		if strings.Contains(body, "<script>alert") {
@@ -389,6 +389,18 @@ func TestJourney(t *testing.T) {
 		status, body = s.get(c, "/a/a/messages?q=date:rubbish..")
 		if status != http.StatusUnprocessableEntity || !strings.Contains(body, `value="date:rubbish.."`) {
 			t.Error("a bad search cannot be corrected", status, body)
+		}
+
+		status, body = s.get(c, "/a/a/messages?q=from:shop.example&pick=your+order")
+		has("pick", status, body, "6 messages", `value="subject:&#34;your order&#34;"`)
+		status, body = s.get(c, "/a/a/messages?q=from:shop.example&leave=our+ord&part=1")
+		has("leave out", status, body, "1 message<", `name="x"`)
+		status, body = s.get(c, "/a/a/messages?q=from:example&x=subject:nosuchword")
+		has("useless condition", status, body, "leaves nothing out", "From 3 senders", "leave out")
+		status, body = s.get(c, "/a/a/messages?q=from:example&at=500")
+		has("page that is gone", status, body, "10 messages")
+		if status, _ = s.get(c, "/a/a/preview?q=*&remove=new&now=1"); status != http.StatusUnprocessableEntity {
+			t.Error("the preview takes a reserved tag", status)
 		}
 
 		q := url.Values{"q": {"from:shop.example", `subject:"your order"`}, "x": {"subject:4470"}, "add": {"receipts, a b"}, "remove": {"unread"},

@@ -29,6 +29,7 @@ type params struct {
 	Who       string       `json:"who,omitempty"`
 	ID        string       `json:"id,omitempty"`
 	Query     mail.Query   `json:"query,omitempty"`
+	Tags      mail.Tags    `json:"tags,omitzero"`
 	Offset    int          `json:"offset,omitempty"`
 	Limit     int          `json:"limit,omitempty"`
 	Request   mail.Request `json:"request,omitzero"`
@@ -47,7 +48,7 @@ var operations = map[string]operation{
 		return s.Messages(c, p.Query, p.Offset, p.Limit)
 	},
 	"message": func(c context.Context, s mail.Service, p params) (any, error) { return s.Message(c, p.ID) },
-	"preview": func(c context.Context, s mail.Service, p params) (any, error) { return s.Preview(c, p.Query) },
+	"preview": func(c context.Context, s mail.Service, p params) (any, error) { return s.Preview(c, p.Query, p.Tags) },
 	"apply":   func(c context.Context, s mail.Service, p params) (any, error) { return s.Apply(c, p.Who, p.Request) },
 	"undo": func(c context.Context, s mail.Service, p params) (any, error) {
 		return s.Undo(c, p.Who, p.ID, p.Confirmed)
@@ -160,8 +161,8 @@ func (c *Client) Info(ctx context.Context) (mail.Info, error) {
 func (c *Client) Summary(ctx context.Context) (mail.Summary, error) {
 	return call[mail.Summary](ctx, c, "summary", params{})
 }
-func (c *Client) Senders(ctx context.Context, q mail.Query) ([]mail.Sender, error) {
-	return call[[]mail.Sender](ctx, c, "senders", params{Query: q})
+func (c *Client) Senders(ctx context.Context, q mail.Query) (mail.Senders, error) {
+	return call[mail.Senders](ctx, c, "senders", params{Query: q})
 }
 func (c *Client) Messages(ctx context.Context, q mail.Query, offset, limit int) (mail.Page, error) {
 	return call[mail.Page](ctx, c, "messages", params{Query: q, Offset: offset, Limit: limit})
@@ -169,8 +170,8 @@ func (c *Client) Messages(ctx context.Context, q mail.Query, offset, limit int) 
 func (c *Client) Message(ctx context.Context, id string) (mail.Message, error) {
 	return call[mail.Message](ctx, c, "message", params{ID: id})
 }
-func (c *Client) Preview(ctx context.Context, q mail.Query) (mail.Preview, error) {
-	return call[mail.Preview](ctx, c, "preview", params{Query: q})
+func (c *Client) Preview(ctx context.Context, q mail.Query, t mail.Tags) (mail.Preview, error) {
+	return call[mail.Preview](ctx, c, "preview", params{Query: q, Tags: t})
 }
 func (c *Client) Apply(ctx context.Context, who string, r mail.Request) (mail.Change, error) {
 	return call[mail.Change](ctx, c, "apply", params{Who: who, Request: r})

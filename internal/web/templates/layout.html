@@ -63,4 +63,12 @@
 </nav>{{end}}
 {{- end}}
 
+{{define "empty"}}{{range .}}<p class="error"><code>{{.Text}}</code> matches nothing at all{{if .Not}}, so it leaves nothing out{{end}}.</p>{{end}}{{end}}
+
+{{define "strays"}}{{/* all senders, when there are several */}}
+{{- if gt (len .Senders.List) 1}}<details class="senders"{{if le (len .Senders.List) 10}} open{{end}}><summary>From {{number (len .Senders.List)}} senders</summary><ul>
+{{- $s := .Search}}{{range $i, $f := .Senders.List}}{{if lt $i 20}}<li>{{number .Count}} {{or .Address .Name}}{{if .Address}} <a href="{{($s.AndNot (from .Address)).To "messages"}}">leave out</a>{{end}}</li>{{end}}{{end}}
+{{- if gt (len .Senders.List) 20}}<li><a href="{{.Search.To "senders"}}">all of them</a></li>{{end}}</ul></details>{{end}}
+{{- end}}
+
 {{define "tags"}}{{range .Add}}<span class="tag add">+{{.}}</span> {{end}}{{range .Remove}}<span class="tag remove">−{{.}}</span> {{end}}{{end}}

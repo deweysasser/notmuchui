@@ -1,5 +1,5 @@
 {{define "main"}}{{with .Data}}
-<p><a href="{{.Search.To "messages"}}">Back to messages</a></p>
+<p><a href="{{.Back}}">Back to messages</a></p>
 <h1 class="subject">{{.Subject}}</h1>
 <dl class="headers"><dt>From</dt><dd>{{.From}}</dd><dt>To</dt><dd>{{.To}}</dd>{{if .Cc}}<dt>Cc</dt><dd>{{.Cc}}</dd>{{end}}<dt>Date</dt><dd>{{datetime .Date}}</dd></dl>
 <h2>Match other messages by</h2>

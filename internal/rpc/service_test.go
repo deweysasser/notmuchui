@@ -105,7 +105,7 @@ func wait(t *testing.T, s mail.Service, c mail.Change) mail.Change {
 
 func apply(t *testing.T, s mail.Service, q mail.Query, tags mail.Tags) mail.Change {
 	t.Helper()
-	p := check(s.Preview(t.Context(), q))
+	p := check(s.Preview(t.Context(), q, tags))
 	return wait(t, s, check(s.Apply(t.Context(), "me", mail.Request{Query: q, Tags: tags, Preview: p})))
 }
 
@@ -117,11 +117,15 @@ func TestReading(t *testing.T) {
 		if sum.Messages != 10 || sum.Unread != 10 || !slices.Contains(sum.Tags, mail.Tag{Name: "deleted", Count: 1}) {
 			t.Errorf("%+v", sum)
 		}
-		senders := check(s.Senders(ctx, nil))
+		all := check(s.Senders(ctx, nil))
+		senders := all.List
+		if all.Messages != 10 {
+			t.Error(all.Messages)
+		}
 		if len(senders) != 3 || senders[0] != (mail.Sender{Name: "The Shop", Address: "news@shop.example", Count: 7}) || senders[1].Count != 2 {
 			t.Errorf("%+v", senders)
 		}
-		if got := check(s.Senders(ctx, terms("subject:order", "!from:shop.example"))); len(got) != 1 || got[0].Count != 1 {
+		if got := check(s.Senders(ctx, terms("subject:order", "!from:shop.example"))).List; len(got) != 1 || got[0].Count != 1 {
 			t.Errorf("%+v", got)
 		}
 		p := check(s.Messages(ctx, terms(mail.Phrase("from", "news@shop.example")), 1, 3))
@@ -181,7 +185,7 @@ func TestQueriesCannotEscape(t *testing.T) {
 	each(t, func(t *testing.T, h *testmail.Home, s mail.Service) {
 		for _, bad := range []string{`lunch) or (*`, `lunch) or (from:shop`, `lunch")) (or (infix "from:shop`, `lunch" or "`, `(`, `")`} {
 			q := terms("from:bob@example.net", bad)
-			p, err := s.Preview(t.Context(), q)
+			p, err := s.Preview(t.Context(), q, mail.Tags{Add: []string{"t"}})
 			if err == nil && p.Count > 2 {
 				t.Errorf("%s reaches %d messages", bad, p.Count)
 			}
@@ -222,7 +226,7 @@ func TestOnlyWhatWasPreviewed(t *testing.T) {
 	each(t, func(t *testing.T, h *testmail.Home, s mail.Service) {
 		ctx := t.Context()
 		q := terms("from:shop.example")
-		p := check(s.Preview(ctx, q))
+		p := check(s.Preview(ctx, q, mail.Tags{Add: []string{"t"}}))
 		h.Add("one", "late@x", "news@shop.example", "Too late", "")
 		h.Run("new", "--quiet")
 		h.Run("tag", "+touched", "id:shop0@x")
@@ -241,7 +245,7 @@ func TestOnlyWhatWasPreviewed(t *testing.T) {
 func TestRefusals(t *testing.T) {
 	each(t, func(t *testing.T, h *testmail.Home, s mail.Service) {
 		ctx := t.Context()
-		p := check(s.Preview(ctx, terms("*")))
+		p := check(s.Preview(ctx, terms("*"), mail.Tags{Add: []string{"t"}}))
 		before := h.Run("dump")
 		for name, r := range map[string]mail.Request{
 			"no query":     {Tags: mail.Tags{Add: []string{"t"}}, Preview: p},
@@ -259,7 +263,7 @@ func TestRefusals(t *testing.T) {
 				t.Errorf("rule, %s: %v", name, err)
 			}
 		}
-		if _, err := s.Preview(ctx, nil); kind(err) != mail.KindInvalid {
+		if _, err := s.Preview(ctx, nil, mail.Tags{Add: []string{"t"}}); kind(err) != mail.KindInvalid {
 			t.Error(err)
 		}
 		if h.Run("dump") != before {
@@ -433,6 +437,104 @@ func TestStopsWithTheRequest(t *testing.T) {
 		cancel()
 		if _, err := a.Senders(ctx, nil); !errors.Is(err, context.Canceled) {
 			t.Error(err)
+		}
+	})
+}
+
+// Every value the pages offer to match by finds the message it came from.
+func TestPhrasesFindTheirMessage(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program)
+		h.Run("new", "--quiet")
+		a := open(t, h)
+		defer a.Close()
+		long := strings.Repeat("a1", 35)
+		for i, v := range []struct{ from, subject string }{
+			{"b-" + long + "@bounce.example", "x " + long + " (y) [z] {1} ^2$ a|b*c? d\\e"},
+			{"jim-bob@example.net", "重要なお知らせご利用中のアカウントに関する大切な確認事項"},
+			{"bob@example.net", "🎉🎉"},
+			{"/o=x/cn=y", `say "hi"   to 𝐇𝐞𝐥𝐥𝐨, don't`},
+		} {
+			id := fmt.Sprintf("p%d@x", i)
+			h.Add("one", id, v.from, v.subject, "Content-Type: text/plain; charset=utf-8\n")
+			h.Run("new", "--quiet")
+			for _, q := range []string{mail.Phrase("from", v.from), mail.Phrase("subject", v.subject), mail.Part("subject", v.subject)} {
+				p := check(a.Messages(t.Context(), terms(q), 0, 50))
+				if !slices.ContainsFunc(p.Messages, func(m mail.Message) bool { return m.ID == id }) {
+					t.Errorf("%s does not find it", q)
+				}
+			}
+		}
+		if p := check(a.Messages(t.Context(), terms(mail.Part("subject", "なお知")), 0, 50)); p.Total != 1 {
+			t.Error(p.Total)
+		}
+		if p := check(a.Messages(t.Context(), terms("*", "!subject:nothinghasthis", "from:bob"), 0, 50)); !slices.Equal(p.Empty, []int{1}) {
+			t.Errorf("%+v", p.Empty)
+		}
+	})
+}
+
+// If the archive does not answer for a moment, no rule is lost.
+func TestRulesSurviveABadMoment(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		flag := filepath.Join(h.Dir, "bad")
+		wrapper := filepath.Join(h.Dir, "wrapper")
+		script := fmt.Sprintf("#!/bin/sh\nif [ -e %s ]; then case \"$*\" in count*--batch*|count*infix*) echo busy >&2; exit 1;; esac; fi\nexec %s \"$@\"\n", flag, program)
+		if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config(h)
+		cfg.Program = wrapper
+		a := check(archive.Open(t.Context(), cfg, zerolog.Nop()))
+		rule := mail.Rule{Name: "r", Query: terms("from:bob"), Tags: mail.Tags{Add: []string{"b"}}, On: true}
+		first := check(a.SaveRule(t.Context(), "me", rule, false))
+		if again := check(a.SaveRule(t.Context(), "me", rule, false)); again.ID != first.ID || len(check(a.Rules(t.Context()))) != 1 {
+			t.Error("the same rule is there twice")
+		}
+		a.Close()
+		file := filepath.Join(cfg.StateDir, "rules.batch")
+		has := func() bool { return strings.Contains(string(check(os.ReadFile(file))), "+b ") }
+		if err := os.WriteFile(flag, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a = check(archive.Open(t.Context(), cfg, zerolog.Nop()))
+		defer a.Close()
+		// The rule alone fails, so it is out, and says so.
+		if r := check(a.Rules(t.Context())); r[0].Broken == "" || has() {
+			t.Errorf("%+v", r)
+		}
+		if err := os.Remove(flag); err != nil {
+			t.Fatal(err)
+		}
+		if r := check(a.Rules(t.Context())); r[0].Broken != "" || !has() {
+			t.Errorf("the rule did not come back: %+v", r)
+		}
+	})
+}
+
+func TestNoAnswerKeepsTheRulesFile(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		a := open(t, h)
+		rule := mail.Rule{Name: "r", Query: terms("from:bob"), Tags: mail.Tags{Add: []string{"b"}}, On: true}
+		check(a.SaveRule(t.Context(), "me", rule, false))
+		file := check(a.Info(t.Context())).RulesFile
+		before := string(check(os.ReadFile(file)))
+		a.Close()
+		// Works for the first count and not after it.
+		wrapper := filepath.Join(h.Dir, "wrapper")
+		script := fmt.Sprintf("#!/bin/sh\nif [ \"$1\" = count ]; then [ -e %[1]s/n ] && { echo busy >&2; exit 1; }; touch %[1]s/n; fi\nexec %[2]s \"$@\"\n", h.Dir, program)
+		if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		cfg := config(h)
+		cfg.Program = wrapper
+		if _, err := archive.Open(t.Context(), cfg, zerolog.Nop()); err == nil {
+			t.Error("started although the rules could not be checked")
+		}
+		if after := string(check(os.ReadFile(file))); after != before {
+			t.Error(after)
 		}
 	})
 }

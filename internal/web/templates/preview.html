@@ -2,6 +2,7 @@
 <h1>Check the change</h1>
 {{template "conditions" .Search}}
 {{if $.Error}}<p><a href="{{.Search.To "messages"}}">Back to messages</a></p>{{else}}
+{{template "empty" .Empty}}
 <p class="effect">{{template "tags" .Tags}}</p>
 <ul>
 {{if .Now}}<li><strong>{{number .Preview.Count}} {{plural .Preview.Count "message" "messages"}}</strong> now{{if eq .Preview.Count 0}}: nothing matches{{end}}. You can undo this.</li>{{end}}
@@ -18,6 +19,7 @@
 <button{{if .Dangers}} class="risky"{{end}}>{{if .Now}}Tag {{number .Preview.Count}} {{plural .Preview.Count "message" "messages"}}{{if .Rule}} and save the rule{{end}}{{else}}Save the rule{{end}}</button>
 <a href="{{.Search.To "messages"}}">Cancel</a>
 </form>
+{{template "strays" .}}
 {{if .Messages}}<h2>{{if gt .Preview.Count (len .Messages)}}The newest {{len .Messages}} of them{{else}}What matches{{end}}</h2>
 <table class="messages"><tbody>{{range .Messages}}<tr><td class="date">{{date .Date}}</td><td class="from">{{name .From}}</td><td>{{.Subject}} {{range .Tags}}<span class="tag">{{.}}</span> {{end}}</td></tr>{{end}}</tbody></table>{{end}}
 {{end}}{{end}}{{end}}

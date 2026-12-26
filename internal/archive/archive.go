@@ -192,27 +192,31 @@ func (a *Archive) Summary(ctx context.Context) (mail.Summary, error) {
 	return s, nil
 }
 
-func (a *Archive) Senders(ctx context.Context, q mail.Query) ([]mail.Sender, error) {
+func (a *Archive) Senders(ctx context.Context, q mail.Query) (mail.Senders, error) {
+	var all mail.Senders
 	expr, err := q.Expr()
 	if err != nil {
-		return nil, err
+		return all, err
+	}
+	if all.Messages, err = a.count(ctx, expr); err != nil {
+		return all, err
 	}
 	out, err := a.read(ctx, nil, "address", "--output=sender", "--output=count", "--deduplicate=address",
 		"--format=json", exclude, sexp, "--", expr)
 	if err != nil {
-		return nil, err
+		return all, err
 	}
-	var s []mail.Sender
-	if err := decode(out, &s); err != nil {
-		return nil, err
+	if err := decode(out, &all.List); err != nil {
+		return all, err
 	}
+	s := all.List
 	sort.SliceStable(s, func(i, j int) bool {
 		if s[i].Count != s[j].Count {
 			return s[i].Count > s[j].Count
 		}
 		return s[i].Address < s[j].Address
 	})
-	return s, nil
+	return all, nil
 }
 
 func (a *Archive) Messages(ctx context.Context, q mail.Query, offset, limit int) (mail.Page, error) {
@@ -224,8 +228,25 @@ func (a *Archive) Messages(ctx context.Context, q mail.Query, offset, limit int)
 	if offset < 0 || limit < 1 || limit > 500 {
 		return p, mail.Invalid("That page does not exist.")
 	}
-	if p.Total, err = a.count(ctx, expr); err != nil {
+	exprs := []string{expr}
+	if len(q) > 1 || len(q) == 1 && q[0].Not {
+		for _, t := range q {
+			e, err := mail.Query{{Text: t.Text}}.Expr()
+			if err != nil {
+				return p, err
+			}
+			exprs = append(exprs, e)
+		}
+	}
+	counts, err := a.counts(ctx, exprs)
+	if err != nil {
 		return p, err
+	}
+	p.Total = counts[0]
+	for i, n := range counts[1:] {
+		if n == 0 {
+			p.Empty = append(p.Empty, i)
+		}
 	}
 	ids, err := a.list(ctx, "search", "--output=messages", "--format=json", "--sort=newest-first", exclude, sexp,
 		fmt.Sprintf("--offset=%d", offset), fmt.Sprintf("--limit=%d", limit), "--", expr)
@@ -337,7 +358,7 @@ func (a *Archive) folders(filename json.RawMessage) []string {
 			dir = filepath.Dir(dir)
 		}
 		rel, err := filepath.Rel(a.root, dir)
-		if err == nil && rel != "." && !strings.HasPrefix(rel, "..") && !slices.Contains(out, rel) {
+		if err == nil && !strings.HasPrefix(rel, "..") && !slices.Contains(out, rel) {
 			out = append(out, rel)
 		}
 	}
@@ -353,8 +374,11 @@ func anyID(ids []string) string {
 	return b.String() + ")"
 }
 
-func (a *Archive) Preview(ctx context.Context, q mail.Query) (mail.Preview, error) {
+func (a *Archive) Preview(ctx context.Context, q mail.Query, t mail.Tags) (mail.Preview, error) {
 	expr, err := q.ForChange()
+	if err == nil {
+		err = a.allowed(t, true)
+	}
 	if err != nil {
 		return mail.Preview{}, err
 	}
