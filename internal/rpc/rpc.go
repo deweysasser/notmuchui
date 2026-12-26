@@ -49,7 +49,9 @@ var operations = map[string]operation{
 	"message": func(c context.Context, s mail.Service, p params) (any, error) { return s.Message(c, p.ID) },
 	"preview": func(c context.Context, s mail.Service, p params) (any, error) { return s.Preview(c, p.Query) },
 	"apply":   func(c context.Context, s mail.Service, p params) (any, error) { return s.Apply(c, p.Who, p.Request) },
-	"undo":    func(c context.Context, s mail.Service, p params) (any, error) { return s.Undo(c, p.Who, p.ID) },
+	"undo": func(c context.Context, s mail.Service, p params) (any, error) {
+		return s.Undo(c, p.Who, p.ID, p.Confirmed)
+	},
 	"change":  func(c context.Context, s mail.Service, p params) (any, error) { return s.Change(c, p.ID) },
 	"changes": func(c context.Context, s mail.Service, p params) (any, error) { return s.Changes(c) },
 	"rules":   func(c context.Context, s mail.Service, p params) (any, error) { return s.Rules(c) },
@@ -173,8 +175,8 @@ func (c *Client) Preview(ctx context.Context, q mail.Query) (mail.Preview, error
 func (c *Client) Apply(ctx context.Context, who string, r mail.Request) (mail.Change, error) {
 	return call[mail.Change](ctx, c, "apply", params{Who: who, Request: r})
 }
-func (c *Client) Undo(ctx context.Context, who, id string) (mail.Change, error) {
-	return call[mail.Change](ctx, c, "undo", params{Who: who, ID: id})
+func (c *Client) Undo(ctx context.Context, who, id string, confirmed bool) (mail.Change, error) {
+	return call[mail.Change](ctx, c, "undo", params{Who: who, ID: id, Confirmed: confirmed})
 }
 func (c *Client) Change(ctx context.Context, id string) (mail.Change, error) {
 	return call[mail.Change](ctx, c, "change", params{ID: id})

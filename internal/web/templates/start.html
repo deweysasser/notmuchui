@@ -1,0 +1,15 @@
+{{define "main"}}{{with .Data}}
+<h1>{{number .Messages}} messages</h1>
+<p class="sub"><a href="{{(.Search.And (tagterm "unread")).To "messages"}}">{{number .Unread}} unread</a></p>
+<form class="search" action="senders">
+<label for="q">Who sent mail that matches</label>
+<div class="row"><input id="q" name="q" autocapitalize="none" spellcheck="false" placeholder="tag:inbox and date:1y.."><button>Show senders</button></div>
+<p class="hint">Leave it empty for everyone. Any notmuch search works.</p>
+</form>
+<h2>Tags</h2>
+{{if .Tags}}<table><thead><tr><th>Tag</th><th class="n">Messages</th><th></th></tr></thead><tbody>
+{{- $s := .Search}}{{range .Tags}}{{$t := $s.And (tagterm .Name)}}
+<tr><td><a href="{{$t.To "senders"}}">{{.Name}}</a></td><td class="n">{{number .Count}}</td><td><a href="{{$t.To "messages"}}">messages</a></td></tr>
+{{- end}}</tbody></table>{{else}}<p>No message has a tag.</p>{{end}}
+<p class="hint">{{.Program}}</p>
+{{end}}{{end}}

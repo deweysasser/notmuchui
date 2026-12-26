@@ -93,7 +93,7 @@ queries well under that, so nothing is cached.
 with counts; a search box. A tag opens the senders page for `tag:X`.
 
 **Senders.** A search box with ordinary notmuch syntax; below it address, name
-and count, most first. Filter-as-you-type and sorting work within the result.
+and count, most first. The list can be filtered by name and sorted.
 The search is in the URL, so it can be bookmarked. A sender opens Messages.
 
 **Messages.** The combined query (search and `from:"address"`), and per message
@@ -156,7 +156,8 @@ are kept.
 
 **Dangerous tags.** Adding a tag from the site's list (such as one that leads
 to deletion) needs a second confirmation that states the tag's configured
-description and the number of messages. This covers rules too. Reserved tags,
+description and the number of messages. This covers rules, and undo when it puts
+such a tag back. Reserved tags,
 which the site's own jobs use, can be neither added nor removed.
 
 ## Rules
@@ -196,7 +197,8 @@ is configurable.
 ## Trying it without a login
 
 `notmuchui local` runs both parts in one process for the current user, on
-loopback only, and prints an address with a one-time token. It is for trying the
+loopback only, and prints an address with a random token
+that is valid until it stops. It is for trying the
 program over an SSH tunnel.
 
 ## Technology

@@ -1,0 +1,414 @@
+package web
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-jose/go-jose/v4"
+	"github.com/go-jose/go-jose/v4/jwt"
+	"github.com/rs/zerolog"
+
+	"github.com/deweysasser/notmuchui/internal/archive"
+	"github.com/deweysasser/notmuchui/internal/mail"
+	"github.com/deweysasser/notmuchui/internal/testmail"
+)
+
+// provider is an identity provider that signs everyone in as next.
+type provider struct {
+	*httptest.Server
+	key    *rsa.PrivateKey
+	next   map[string]any
+	info   map[string]any // userinfo, if not nil
+	change func(claims map[string]any)
+	asked  url.Values
+}
+
+func newProvider(t *testing.T) *provider {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &provider{key: key}
+	mux := http.NewServeMux()
+	reply := func(w http.ResponseWriter, v any) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, map[string]any{"issuer": p.URL, "authorization_endpoint": p.URL + "/auth", "token_endpoint": p.URL + "/token",
+			"jwks_uri": p.URL + "/keys", "userinfo_endpoint": p.URL + "/userinfo", "id_token_signing_alg_values_supported": []string{"RS256"}})
+	})
+	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: key.Public(), KeyID: "k", Algorithm: "RS256", Use: "sig"}}})
+	})
+	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, _ *http.Request) { reply(w, p.info) })
+	mux.HandleFunc("/auth", func(w http.ResponseWriter, r *http.Request) {
+		p.asked = r.URL.Query()
+		http.Redirect(w, r, p.asked.Get("redirect_uri")+"?code=c&state="+url.QueryEscape(p.asked.Get("state")), http.StatusFound)
+	})
+	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
+		if r.FormValue("code") != "c" || r.FormValue("code_verifier") == "" {
+			http.Error(w, "no", http.StatusBadRequest)
+			return
+		}
+		claims := map[string]any{"iss": p.URL, "aud": "client", "exp": time.Now().Add(time.Hour).Unix(), "nonce": p.asked.Get("nonce")}
+		for k, v := range p.next {
+			claims[k] = v
+		}
+		if p.change != nil {
+			p.change(claims)
+		}
+		signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.RS256, Key: key}, (&jose.SignerOptions{}).WithHeader("kid", "k"))
+		if err != nil {
+			t.Error(err)
+		}
+		token, err := jwt.Signed(signer).Claims(claims).Serialize()
+		if err != nil {
+			t.Error(err)
+		}
+		reply(w, map[string]any{"access_token": "a", "token_type": "Bearer", "id_token": token})
+	})
+	p.Server = httptest.NewServer(mux)
+	t.Cleanup(p.Close)
+	return p
+}
+
+// none is an archive that fails the test when it is used.
+type none struct {
+	mail.Service
+	t *testing.T
+}
+
+func (n none) Info(context.Context) (mail.Info, error) {
+	n.t.Error("used an archive without permission")
+	return mail.Info{}, nil
+}
+
+type site struct {
+	*httptest.Server
+	t *testing.T
+	p *provider
+}
+
+// newSite serves two archives, for the groups a and b.
+func newSite(t *testing.T, a, b mail.Service) site {
+	p := newProvider(t)
+	var s *Site
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.ServeHTTP(w, r) }))
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	var err error
+	s, err = New(Config{PublicURL: srv.URL, OIDC: &OIDC{Issuer: p.URL, ClientID: "client", ClientSecret: "s",
+		RedirectURL: srv.URL + "/oidc/callback", GroupsClaim: "groups", Scopes: []string{"groups"}},
+		Archives: []Archive{{Name: "a", Title: "Mail of A", Service: a, Groups: []string{"a"}},
+			{Name: "b", Title: "Mail of B", Service: b, Groups: []string{"b"}, Subjects: []string{"boss"}}}}, zerolog.New(zerolog.NewTestWriter(t)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return site{srv, t, p}
+}
+
+func (s site) browser() *http.Client {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	c := *s.Client()
+	c.Jar = jar
+	return &c
+}
+
+func (s site) signedIn(sub string, groups ...string) *http.Client {
+	s.t.Helper()
+	s.p.next = map[string]any{"sub": sub, "preferred_username": sub + "-name", "groups": groups}
+	c := s.browser()
+	s.get(c, "/")
+	return c
+}
+
+func (s site) get(c *http.Client, path string) (int, string) {
+	s.t.Helper()
+	r, err := c.Get(s.URL + path)
+	return s.read(r, err)
+}
+
+func (s site) post(c *http.Client, path string, form url.Values, header ...string) (int, string) {
+	s.t.Helper()
+	r, err := http.NewRequest(http.MethodPost, s.URL+path, strings.NewReader(form.Encode()))
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	for i := 0; i+1 < len(header); i += 2 {
+		r.Header.Set(header[i], header[i+1])
+	}
+	resp, err := c.Do(r)
+	return s.read(resp, err)
+}
+
+func (s site) read(r *http.Response, err error) (int, string) {
+	s.t.Helper()
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer r.Body.Close()
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return r.StatusCode, string(b)
+}
+
+var routes = []string{"GET ", "GET senders", "GET messages", "GET message?id=x", "GET preview?q=x&add=y&now=1", "POST apply", "GET history",
+	"GET history/x", "POST undo", "GET rules", "GET rules/edit?id=x", "POST rules/turn", "POST rules/move", "POST rules/drop"}
+
+func (s site) each(c *http.Client, archive string, f func(route string, status int, body string)) {
+	for _, r := range routes {
+		method, path, _ := strings.Cut(r, " ")
+		path = "/a/" + archive + "/" + path
+		var status int
+		var body string
+		if method == "GET" {
+			status, body = s.get(c, path)
+		} else {
+			status, body = s.post(c, path, url.Values{"id": {"x"}})
+		}
+		f(r, status, body)
+	}
+}
+
+func TestOnlyOwnArchive(t *testing.T) {
+	s := newSite(t, none{t: t}, none{t: t})
+	b := s.signedIn("bea", "b")
+	s.each(b, "a", func(route string, status int, body string) {
+		if status != http.StatusNotFound || strings.Contains(body, "Mail of A") {
+			t.Errorf("%s: %d", route, status)
+		}
+	})
+	_, missing := s.get(b, "/a/nothing/")
+	if _, body := s.get(b, "/a/a/"); body != missing {
+		t.Error("tells that the archive exists")
+	}
+	stranger := s.signedIn("eve", "c")
+	if status, body := s.get(stranger, "/"); status != http.StatusForbidden || !strings.Contains(body, "eve-name") {
+		t.Error(status, body)
+	}
+	if status, body := s.get(s.signedIn("both", "a", "b"), "/"); status != 200 || !strings.Contains(body, "Mail of A") || !strings.Contains(body, "Mail of B") {
+		t.Error(status, body)
+	}
+}
+
+// Nothing is served without a session, whatever the path.
+func TestLoginIsNeeded(t *testing.T) {
+	s := newSite(t, none{t: t}, none{t: t})
+	c := s.browser()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	s.each(c, "a", func(route string, status int, _ string) {
+		if status != http.StatusSeeOther {
+			t.Errorf("%s: %d", route, status)
+		}
+	})
+}
+
+type noMail struct{ mail.Service }
+
+func (noMail) Info(context.Context) (mail.Info, error)       { return mail.Info{NewTag: "new"}, nil }
+func (noMail) Summary(context.Context) (mail.Summary, error) { return mail.Summary{}, nil }
+
+func TestSessions(t *testing.T) {
+	s := newSite(t, noMail{}, noMail{})
+	c := s.signedIn("al", "a")
+	if status, body := s.get(c, "/a/a/"); status != 200 || !strings.Contains(body, "al-name") {
+		t.Error(status, body)
+	}
+	if s.p.asked.Get("code_challenge_method") != "S256" || s.p.asked.Get("scope") != "openid groups" {
+		t.Error(s.p.asked)
+	}
+	u, _ := url.Parse(s.URL)
+	for _, k := range c.Jar.Cookies(u) {
+		if !strings.HasPrefix(k.Name, "__Host-") {
+			t.Error(k.Name)
+		}
+	}
+	// Other sites cannot act for the user.
+	if status, _ := s.post(c, "/logout", nil, "Sec-Fetch-Site", "cross-site"); status != http.StatusForbidden {
+		t.Error(status)
+	}
+	if status, _ := s.post(c, "/a/a/undo", nil, "Sec-Fetch-Site", "", "Origin", "https://evil.example"); status != http.StatusForbidden {
+		t.Error(status)
+	}
+	old := *c
+	if status, body := s.post(c, "/logout", nil); status != 200 || !strings.Contains(body, "Signed out") {
+		t.Error(status, body)
+	}
+	old.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if status, _ := s.get(&old, "/a/a/"); status != http.StatusSeeOther {
+		t.Error("still signed in")
+	}
+	if status, _ := s.get(s.signedIn("boss"), "/a/b/"); status != 200 {
+		t.Error("a subject cannot use the archive")
+	}
+}
+
+func TestBadSignIns(t *testing.T) {
+	s := newSite(t, noMail{}, noMail{})
+	for name, change := range map[string]func(map[string]any){
+		"nonce":    func(c map[string]any) { c["nonce"] = "x" },
+		"audience": func(c map[string]any) { c["aud"] = "other" },
+		"issuer":   func(c map[string]any) { c["iss"] = "https://other.example" },
+		"expired":  func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() },
+	} {
+		s.p.change = change
+		s.p.next = map[string]any{"sub": "al", "groups": []string{"a"}}
+		c := s.browser()
+		if status, _ := s.get(c, "/"); status != http.StatusForbidden {
+			t.Errorf("%s: %d", name, status)
+		}
+	}
+	s.p.change = nil
+	if status, _ := s.get(s.browser(), "/oidc/callback?code=c&state=x"); status != http.StatusBadRequest {
+		t.Error(status)
+	}
+	// Groups that are only in the user's details, which must be the same user's.
+	s.p.next = map[string]any{"sub": "al"}
+	s.p.info = map[string]any{"sub": "al", "groups": []string{"a"}}
+	if status, _ := s.get(s.browser(), "/a/a/"); status != 200 {
+		t.Error(status)
+	}
+	s.p.info["sub"] = "other"
+	if status, _ := s.get(s.browser(), "/a/a/"); status != http.StatusForbidden {
+		t.Error(status)
+	}
+}
+
+func TestSafeNext(t *testing.T) {
+	for in, want := range map[string]string{"/a/x/messages?q=a%22b": "/a/x/messages?q=a%22b", "": "/", "//evil.example": "/", "https://evil.example": "/",
+		`/\evil.example`: "/", "evil": "/", "/a\nb": "/"} {
+		if got := safeNext(in); got != want {
+			t.Errorf("%q: %q", in, got)
+		}
+	}
+}
+
+func TestLocalToken(t *testing.T) {
+	s, err := New(Config{PublicURL: "http://127.0.0.1:1", LocalToken: "secret", Archives: []Archive{{Name: "m", Service: noMail{}}}}, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{"/login": 403, "/login?token=": 403, "/login?token=x": 403, "/login?token=secret": 303, "/oidc/callback": 404} {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != want {
+			t.Errorf("%s: %d", path, w.Code)
+		}
+	}
+}
+
+func hidden(body string) url.Values {
+	v := url.Values{}
+	form := body[strings.Index(body, `action="apply"`):]
+	form = form[:strings.Index(form, "</form>")]
+	unescape := strings.NewReplacer("&#34;", `"`, "&amp;", "&", "&lt;", "<", "&gt;", ">", "&#39;", "'", "&#43;", "+")
+	for _, m := range regexp.MustCompile(`<input type="hidden" name="(\w+)" value="([^"]*)">`).FindAllStringSubmatch(form, -1) {
+		v.Add(m[1], unescape.Replace(m[2]))
+	}
+	return v
+}
+
+// The whole way, from a sender to tagged mail, a rule, and undo.
+func TestJourney(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		a, err := archive.Open(t.Context(), archive.Config{Program: program, NotmuchConfig: h.Config, StateDir: t.TempDir(), NewTag: "new",
+			Danger: map[string]string{"purge": "it is deleted"}}, zerolog.Nop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer a.Close()
+		s := newSite(t, a, none{t: t})
+		c := s.signedIn("al", "a")
+		has := func(what string, status int, body string, texts ...string) {
+			t.Helper()
+			if status != 200 {
+				t.Fatalf("%s: %d %s", what, status, body)
+			}
+			for _, x := range texts {
+				if !strings.Contains(body, x) {
+					t.Errorf("%s has no %s:\n%s", what, x, body)
+				}
+			}
+		}
+		status, body := s.get(c, "/")
+		has("start", status, body, "10 messages", "10 unread", `href="senders?q=tag%3A%22unread%22"`)
+		status, body = s.get(c, "/a/a/senders?q=tag:unread")
+		has("senders", status, body, "3 senders, 10 messages", "news@shop.example", `href="messages?q=tag%3Aunread&amp;q=from%3A%22news%40shop.example%22"`)
+		status, body = s.get(c, "/a/a/senders?find=BOB")
+		has("find", status, body, "1 sender, 2 messages")
+		status, body = s.get(c, "/a/a/messages?q=from:eve")
+		has("hostile subject", status, body, "&lt;script&gt;alert(1)", "message?id=odd%2520%22id%5C%40x")
+		if strings.Contains(body, "<script>alert") {
+			t.Error("mail is not escaped")
+		}
+		status, body = s.get(c, "/a/a/message?q=from:eve&id=odd%2520%22id%5C%40x")
+		has("message", status, body, "body of odd", "eve@example.net", "leave out")
+		status, body = s.get(c, "/a/a/messages?q=date:rubbish..")
+		if status != http.StatusUnprocessableEntity || !strings.Contains(body, `value="date:rubbish.."`) {
+			t.Error("a bad search cannot be corrected", status, body)
+		}
+
+		q := url.Values{"q": {"from:shop.example", `subject:"your order"`}, "x": {"subject:4470"}, "add": {"receipts, a b"}, "remove": {"unread"},
+			"now": {"1"}, "rule": {"1"}, "name": {"Shop"}}
+		status, body = s.get(c, "/a/a/preview?"+q.Encode())
+		has("preview", status, body, "<strong>5 messages</strong>", "+receipts", "a b", "Tag 5 messages and save the rule")
+		if h.Run("count", "tag:receipts") != "0" {
+			t.Error("a preview changed something")
+		}
+		status, body = s.post(c, "/a/a/apply", hidden(body))
+		has("change", status, body)
+		for range 100 {
+			if h.Run("count", "tag:receipts and not tag:unread") == "5" {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		changes, err := a.Changes(t.Context())
+		if err != nil || len(changes) != 1 || changes[0].Who != "al-name" {
+			t.Fatal(changes, err)
+		}
+		for range 100 {
+			if status, body = s.get(c, "/a/a/history/"+changes[0].ID); strings.Contains(body, "Tagged 5 messages") {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		has("done", status, body, "Tagged 5 messages", "Undo")
+		status, body = s.get(c, "/a/a/rules")
+		has("rules", status, body, "Shop", "5 messages match", "rules.batch")
+		status, _ = s.post(c, "/a/a/undo", url.Values{"id": {changes[0].ID}})
+		if status != 200 {
+			t.Error(status)
+		}
+
+		q = url.Values{"q": {"from:bob"}, "add": {"purge"}, "now": {"1"}}
+		status, body = s.get(c, "/a/a/preview?"+q.Encode())
+		has("danger", status, body, "it is deleted", `name="confirmed"`)
+		if status, _ = s.post(c, "/a/a/apply", hidden(body)); status != http.StatusUnprocessableEntity {
+			t.Error("not confirmed, but", status)
+		}
+		if status, _ = s.get(c, "/a/a/apply"); status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
+			t.Error("a GET can change tags", status)
+		}
+	})
+}

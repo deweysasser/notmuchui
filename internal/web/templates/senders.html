@@ -1,0 +1,17 @@
+{{define "main"}}{{with .Data}}
+<h1>Senders</h1>
+<form class="search">
+{{template "edit-conditions" .Search}}
+<div class="row"><input name="find" value="{{.Find}}" aria-label="Name or address contains" placeholder="name or address contains" autocapitalize="none">
+<select name="by" aria-label="Order"><option value="count"{{if eq .By "count"}} selected{{end}}>most mail first</option><option value="address"{{if eq .By "address"}} selected{{end}}>by address</option><option value="domain"{{if eq .By "domain"}} selected{{end}}>by domain</option></select>
+<button>Search</button></div>
+</form>
+{{if .Senders}}
+<p class="sub">{{number .Pager.Total}} {{plural .Pager.Total "sender" "senders"}}, {{number .Messages}} {{plural .Messages "message" "messages"}}</p>
+<table><thead><tr><th class="n">Messages</th><th>Address</th><th>Name</th></tr></thead><tbody>
+{{- $s := .Search}}{{range .Senders}}
+<tr><td class="n">{{number .Count}}</td><td>{{if .Address}}<a href="{{($s.And (from .Address)).To "messages"}}">{{.Address}}</a>{{else}}no address{{end}}</td><td class="muted">{{.Name}}</td></tr>
+{{- end}}</tbody></table>
+{{template "pager" .Pager}}
+{{else if not $.Error}}<p>Nobody. No message matches, or no address contains that text.</p>{{end}}
+{{end}}{{end}}

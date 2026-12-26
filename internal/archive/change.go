@@ -224,8 +224,11 @@ func (a *Archive) apply(ctx context.Context, c mail.Change, expr string, p mail.
 	return a.tag(ctx, t, false)
 }
 
-func (a *Archive) Undo(_ context.Context, who, id string) (mail.Change, error) {
+func (a *Archive) Undo(_ context.Context, who, id string, confirmed bool) (mail.Change, error) {
 	c, err := a.Change(context.Background(), id)
+	if err == nil {
+		err = a.allowed(mail.Tags{Add: c.Tags.Remove, Remove: c.Tags.Add}, confirmed)
+	}
 	if err != nil {
 		return c, err
 	}

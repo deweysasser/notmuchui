@@ -1,0 +1,41 @@
+{{define "main"}}{{with .Data}}
+<h1>Messages</h1>
+<form class="search">
+{{template "edit-conditions" .Search}}
+<div class="row"><button>Search</button>{{if .Search.Query}}<a href="{{.Search.To "senders"}}">Senders of these</a>{{end}}</div>
+<details class="hint"><summary>How to narrow this down</summary>
+<p>Select words in a subject below to match every subject with those words. Click a tag to match it, or open a message to see what else it can be matched by.</p>
+<p>You can type any notmuch search: <code>subject:"your order"</code>, <code>from:shop.example</code>, <code>date:2024..2025</code>, <code>attachment:pdf</code>, <code>path:work/**</code>.
+{{- range $f, $h := .Info.Headers}} <code>{{$f}}:</code> searches the {{$h}} header.{{end}} Words match whole, not in part.</p></details>
+</form>
+{{if .Messages}}
+<p class="sub">{{number .Pager.Total}} {{plural .Pager.Total "message" "messages"}}</p>
+{{- $s := .Search}}
+<table class="messages"><thead><tr><th>Date</th><th>From</th><th>Subject</th></tr></thead><tbody>
+{{- range .Messages}}
+<tr><td class="date"><a href="{{messagelink .ID $s}}">{{date .Date}}</a></td>
+<td class="from" title="{{.From}}">{{if .From}}<a href="{{($s.And (from (address .From))).To "messages"}}">{{name .From}}</a>{{end}}</td>
+<td><span class="subject">{{if .Subject}}{{.Subject}}{{end}}</span>{{if not .From}}<span class="muted">The file of this message is gone.</span>{{end}} {{range .Tags}}<a class="tag" href="{{($s.And (tagterm .)).To "messages"}}">{{.}}</a> {{end}}</td></tr>
+{{- end}}</tbody></table>
+{{template "pager" .Pager}}
+{{if .Search.Query}}
+<form class="change" action="preview" id="tag">
+<h2>Tag all {{number .Pager.Total}} {{plural .Pager.Total "message" "messages"}}</h2>
+{{template "hidden-conditions" .Search}}
+{{template "tag-fields" .}}
+<button>Check the change</button>
+<span class="hint">Nothing changes yet.</span>
+</form>
+{{else}}<p class="hint">Search for something to tag what matches.</p>{{end}}
+{{else if not $.Error}}<p>No message matches.</p>{{end}}
+{{end}}{{end}}
+
+{{define "tag-fields"}}
+<div class="pair"><label>Add tags<input name="add" autocapitalize="none" spellcheck="false" placeholder="receipts, shop"></label>
+<label>Remove tags<input name="remove" autocapitalize="none" spellcheck="false" placeholder="inbox"></label></div>
+<fieldset><legend>Apply to</legend>
+<label class="check"><input type="checkbox" name="now" value="1" checked> these messages, now</label>
+<label class="check"><input type="checkbox" name="rule" value="1"> new mail that matches, as a rule</label>
+<label class="indent">Name of the rule<input name="name" maxlength="200" placeholder="Shop receipts"></label>
+</fieldset>
+{{end}}

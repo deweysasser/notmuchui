@@ -1,0 +1,66 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}}{{with .Archive}} · {{.Title}}{{end}}</title>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" href="/static/icon.svg">
+<script src="/static/pick.js" defer></script>
+</head>
+<body>
+<header>
+{{- with .Archive}}
+<a class="brand" href="/a/{{.Name}}/">{{.Title}}</a>
+<nav>
+{{- $here := $.Here}}
+<a href="/a/{{.Name}}/senders"{{if eq $here "senders"}} aria-current="page"{{end}}>Senders</a>
+<a href="/a/{{.Name}}/messages"{{if eq $here "messages"}} aria-current="page"{{end}}>Messages</a>
+<a href="/a/{{.Name}}/rules"{{if eq $here "rules"}} aria-current="page"{{end}}>Rules</a>
+<a href="/a/{{.Name}}/history"{{if eq $here "history"}} aria-current="page"{{end}}>History</a>
+</nav>
+{{- else}}
+<a class="brand" href="/">Mail</a>
+{{- end}}
+{{- if .User}}
+<form class="user" method="post" action="/logout"><span>{{.User}}</span><button class="quiet">Sign out</button></form>
+{{- end}}
+</header>
+<main>
+{{- if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{template "main" .}}
+</main>
+</body>
+</html>
+{{end}}
+
+{{define "conditions"}}{{/* a query, for reading */}}
+<ul class="terms">
+{{- range .Query}}<li{{if .Not}} class="not"{{end}}>{{if .Not}}<b>not</b> {{end}}<code>{{.Text}}</code></li>{{else}}<li>every message</li>{{end}}
+</ul>
+{{- end}}
+
+{{define "edit-conditions"}}{{/* a query, for changing */}}
+<div class="conditions">
+{{- $s := .}}
+{{- range $i, $t := .Query}}
+<label class="condition{{if .Not}} not{{end}}"><span>{{if .Not}}not{{else}}{{if $i}}and{{else}}match{{end}}{{end}}</span>
+<input name="{{if .Not}}x{{else}}q{{end}}" value="{{.Text}}" autocapitalize="none" spellcheck="false">
+</label>
+{{- end}}
+<label class="condition"><span>{{if .Query}}and{{else}}match{{end}}</span>
+<input name="q" value="" autocapitalize="none" spellcheck="false" placeholder='{{if .Query}}another condition{{else}}tag:inbox and date:1y..{{end}}'></label>
+</div>
+{{- end}}
+
+{{define "hidden-conditions"}}{{range .Query}}<input type="hidden" name="{{if .Not}}x{{else}}q{{end}}" value="{{.Text}}">{{end}}{{end}}
+
+{{define "pager"}}
+{{- if or .Prev .Next}}<nav class="pager">
+{{- if .Prev}}<a href="{{.Prev}}">Previous</a>{{end}}
+<span>{{number .First}} to {{number .Last}} of {{number .Total}}</span>
+{{- if .Next}}<a href="{{.Next}}">Next</a>{{end}}
+</nav>{{end}}
+{{- end}}
+
+{{define "tags"}}{{range .Add}}<span class="tag add">+{{.}}</span> {{end}}{{range .Remove}}<span class="tag remove">−{{.}}</span> {{end}}{{end}}

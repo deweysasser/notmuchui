@@ -1,0 +1,15 @@
+{{define "main"}}{{with .Data}}
+<h1>{{if eq .Status "waiting"}}Waiting for other changes{{else if eq .Status "running"}}Tagging…{{else if eq .Status "undoing"}}Undoing…{{else if eq .Status "done"}}Tagged {{number .Changed}} {{plural .Changed "message" "messages"}}{{else if eq .Status "undone"}}Undone{{else if eq .Status "failed"}}This failed{{else}}Interrupted{{end}}</h1>
+{{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+<p class="effect">{{template "tags" .Tags}}</p>
+{{template "conditions" .Search}}
+{{if .Busy}}<p>This page updates by itself. While the archive's index job runs, a change can take minutes. You can leave this page.</p>
+{{else}}
+{{if and (ne .Status "failed") (gt .Shown .Matched)}}<p>The preview showed {{number .Shown}}. {{$n := minus .Shown .Matched}}{{number $n}} {{plural $n "was" "were"}} changed or removed since, and left alone.</p>{{end}}
+{{if and (eq .Status "done") (gt .Matched .Changed)}}<p>{{$n := minus .Matched .Changed}}{{number $n}} {{plural $n "message" "messages"}} already had the right tags.</p>{{end}}
+{{if .CanUndo}}<form class="change" method="post" action="../undo"><input type="hidden" name="id" value="{{.ID}}">
+{{if .Dangers}}<div class="danger"><p>Undoing puts back:</p>{{range .Dangers}}<p><strong>{{.Tag}}</strong>: {{.Why}}</p>{{end}}<label class="check"><input type="checkbox" name="confirmed" value="1" required> I want this</label></div>{{end}}
+<button class="quiet">Undo</button></form>{{end}}{{end}}
+<p><a href="../{{.Search.To "messages"}}">Messages that match now</a></p>
+<p class="hint">{{.Who}}, {{datetime .When}}</p>
+{{end}}{{end}}
