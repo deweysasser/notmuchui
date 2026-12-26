@@ -143,7 +143,7 @@ why. If the UUID changed, the preview must be repeated.
 
 **An empty query is refused** for tagging; `*` must be typed.
 
-**Tags with `"` or `\` are refused**, as notmuch 0.38.3 writes a broken query
+**Tags with `"` or `\`, or that start with `/`, are refused**, as notmuch 0.38.3 writes a broken query
 for them.
 
 **File names.** With `maildir.synchronize_flags`, notmuch renames files when

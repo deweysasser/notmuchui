@@ -37,7 +37,7 @@ func TestTags(t *testing.T) {
 	if got := good.Batch(); got != "+a%20b +%c3%a9 +x/y%25 -inbox" {
 		t.Error(got)
 	}
-	for _, bad := range []Tags{{}, {Add: []string{""}}, {Add: []string{"-a"}}, {Add: []string{"+a"}}, {Add: []string{`a"`}}, {Add: []string{`a\`}},
+	for _, bad := range []Tags{{}, {Add: []string{""}}, {Add: []string{"-a"}}, {Add: []string{"+a"}}, {Add: []string{"/a"}}, {Add: []string{`a"`}}, {Add: []string{`a\`}},
 		{Add: []string{"a\n+b"}}, {Add: []string{" a"}}, {Add: []string{"a"}, Remove: []string{"a"}}} {
 		if bad.Check() == nil {
 			t.Errorf("accepted %q", bad)

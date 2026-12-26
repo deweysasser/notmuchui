@@ -2,6 +2,7 @@ package mail
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -86,6 +87,14 @@ func (q Query) With(t Term) Query {
 // Phrase returns a term such as subject:"your order". Quotes inside the text
 // are doubled, which is how the query syntax writes them.
 func Phrase(field, text string) string {
+	// Even in quotes, a value that starts with / is a regular expression. Words
+	// are found without it, but a tag has to be matched exactly.
+	if strings.HasPrefix(text, "/") {
+		if field == "tag" {
+			return `tag:"/^` + strings.ReplaceAll(regexp.QuoteMeta(text), `"`, `""`) + `$/"`
+		}
+		text = strings.TrimLeft(text, "/")
+	}
 	return field + `:"` + strings.ReplaceAll(text, `"`, `""`) + `"`
 }
 
@@ -130,8 +139,8 @@ func (t Tags) Check() error {
 			return Invalid("%q cannot be used as a tag.", tag)
 		case strings.ContainsAny(tag, `"\`):
 			return Invalid("The tag %q contains a quote or backslash, which notmuch cannot handle.", tag)
-		case strings.HasPrefix(tag, "-") || strings.HasPrefix(tag, "+"):
-			return Invalid("The tag %q must not start with + or -.", tag)
+		case strings.ContainsAny(tag[:1], "+-/"):
+			return Invalid("The tag %q must not start with +, - or /, which notmuch reads differently.", tag)
 		case seen[tag]:
 			return Invalid("The tag %q is listed twice.", tag)
 		}
