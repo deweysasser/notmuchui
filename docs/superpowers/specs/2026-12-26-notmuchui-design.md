@@ -131,6 +131,11 @@ if the program lacks `built_with.sexp_queries`. `*` becomes `()`, as `(infix "*"
 matches nothing in notmuch. A query is a list of terms, each included or
 excluded, and each term is one `infix`.
 
+**Several tags at once.** With `--query=sexp`, `notmuch tag +a -b` in 0.38.3
+skips messages that do not need both changes, and says nothing. So rules put the
+s-expression inside an ordinary query, `sexp:"…"`, and a change made here names
+its messages and has one tag per line.
+
 **Tag what was previewed.** The preview returns the database's UUID and
 revision. Applying adds `(lastmod * REVISION)`, so mail that arrived or changed
 since is left out. If fewer match than were shown, the page says how many and
@@ -158,9 +163,9 @@ which the site's own jobs use, can be neither added nor removed.
 
 A rule is a name, a query, tags to add and remove, and whether it is on. The
 helper keeps the rules in its state directory and writes the active ones, in
-order, to a file for `notmuch tag --batch --query=sexp`:
+order, to a file for `notmuch tag --batch`:
 
-    +receipts -inbox -- (and (tag new) (infix "from:news@shop.example and subject:\"your order\""))
+    +receipts -inbox -- sexp:"(and (tag new) (and (infix ""from:news@shop.example"")))"
 
 The site's index job runs that file on newly indexed mail, after its own rules
 and before it removes the `new` tag. So rules work when the UI is not running,
