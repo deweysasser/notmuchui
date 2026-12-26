@@ -6,17 +6,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Service is everything that can be done with an archive.
 type Service interface {
 	Info(context.Context) (Info, error)
 	Summary(context.Context) (Summary, error)
-	Senders(context.Context, Query) ([]Sender, error)
+	Senders(context.Context, Query) (Senders, error)
 	Messages(ctx context.Context, q Query, offset, limit int) (Page, error)
 	Message(ctx context.Context, id string) (Message, error)
-	Preview(context.Context, Query) (Preview, error)
+	// Preview counts what a change would be about, and checks that its tags may
+	// be changed at all.
+	Preview(context.Context, Query, Tags) (Preview, error)
 
 	// Apply starts a change and returns at once. Change reports its progress.
 	Apply(ctx context.Context, who string, r Request) (Change, error)
@@ -58,6 +62,13 @@ type Tag struct {
 	Count int    `json:"count"`
 }
 
+// Senders has every sender. A message with several authors counts for each, and
+// one without an address for none, so Messages need not be the sum.
+type Senders struct {
+	Messages int      `json:"messages"`
+	List     []Sender `json:"list"`
+}
+
 type Sender struct {
 	Name    string `json:"name"`
 	Address string `json:"address"`
@@ -65,7 +76,10 @@ type Sender struct {
 }
 
 type Page struct {
-	Total    int       `json:"total"`
+	Total int `json:"total"`
+	// Empty has the conditions that match nothing even alone, by position.
+	// When such a one should leave something out, it does not.
+	Empty    []int     `json:"empty,omitempty"`
 	Messages []Message `json:"messages"`
 }
 
@@ -139,6 +153,18 @@ func (c Change) Busy() bool {
 // CanUndo says whether there is something to undo.
 func (c Change) CanUndo() bool {
 	return c.Changed > 0 && (c.Status == Done || c.Status == Failed || c.Status == Interrupted)
+}
+
+// MaxName is the longest name of a rule, in characters.
+const MaxName = 200
+
+// CheckName tidies the name of a rule.
+func CheckName(name string) (string, error) {
+	name = strings.Join(strings.Fields(name), " ")
+	if name == "" || utf8.RuneCountInString(name) > MaxName || !plain(name) {
+		return name, Invalid("Give the rule a name of up to %d characters.", MaxName)
+	}
+	return name, nil
 }
 
 // Rule tags new mail.

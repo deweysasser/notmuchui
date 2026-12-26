@@ -2,7 +2,6 @@ package mail
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -84,18 +83,62 @@ func (q Query) With(t Term) Query {
 	return append(append(Query{}, q...), t).Clean()
 }
 
-// Phrase returns a term such as subject:"your order". Quotes inside the text
-// are doubled, which is how the query syntax writes them.
-func Phrase(field, text string) string {
-	// Even in quotes, a value that starts with / is a regular expression. Words
-	// are found without it, but a tag has to be matched exactly.
-	if strings.HasPrefix(text, "/") {
-		if field == "tag" {
-			return `tag:"/^` + strings.ReplaceAll(regexp.QuoteMeta(text), `"`, `""`) + `$/"`
+// Phrase returns a term such as subject:"your order" for a value of a message.
+// Where words cannot find the value, it returns a regular expression, if
+// notmuch has them for the field.
+func Phrase(field, value string) string {
+	if field == "from" || field == "subject" {
+		value = strings.TrimLeft(value, "/") // even in quotes, this starts a regular expression
+		if !indexed(value) {
+			return Part(field, value)
 		}
-		text = strings.TrimLeft(text, "/")
 	}
-	return field + `:"` + strings.ReplaceAll(text, `"`, `""`) + `"`
+	if field == "tag" && strings.HasPrefix(value, "/") {
+		return `tag:"/^` + double(expression(value)) + `$/"`
+	}
+	return field + `:"` + double(value) + `"`
+}
+
+// Part returns a term for text anywhere in a From or Subject header, also
+// inside a word. It is slower than Phrase, and minds upper and lower case.
+func Part(field, text string) string {
+	return field + `:"/` + double(expression(text)) + `/"`
+}
+
+// double writes quotes the way the query syntax does inside quotes.
+func double(s string) string { return strings.ReplaceAll(s, `"`, `""`) }
+
+// expression matches the text itself, in POSIX syntax and in Rust's.
+func expression(s string) string {
+	var b strings.Builder
+	for _, r := range strings.Join(strings.Fields(s), " ") {
+		switch {
+		case r == ' ':
+			b.WriteString(" +")
+		case strings.ContainsRune(`\.+*?()|[]{}^$`, r):
+			b.WriteString(`\` + string(r))
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// indexed says whether the text consists of words that are in the index, which
+// has none over 64 bytes. Languages without spaces easily have longer ones.
+func indexed(s string) bool {
+	any, size := false, 0
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || r == '_' {
+			any = true
+			if size += utf8.RuneLen(r); size > 60 {
+				return false
+			}
+		} else {
+			size = 0
+		}
+	}
+	return any
 }
 
 // TagExpr matches messages with the tag, IDExpr the message with the ID.

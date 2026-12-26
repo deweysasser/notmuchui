@@ -7,7 +7,8 @@
 <button>Search</button></div>
 </form>
 {{if .Senders}}
-<p class="sub">{{number .Pager.Total}} {{plural .Pager.Total "sender" "senders"}}, {{number .Messages}} {{plural .Messages "message" "messages"}}</p>
+<p class="sub">{{number .Pager.Total}} {{plural .Pager.Total "sender" "senders"}}, {{if .Find}}{{number .Listed}} of {{end}}{{number .Messages}} {{plural .Messages "message" "messages"}}</p>
+{{if and (not .Find) (gt .Messages .Listed)}}{{$n := minus .Messages .Listed}}<p class="hint">{{number $n}} {{plural $n "message has" "messages have"}} no sender address, so {{plural $n "it is" "they are"}} not in this list.</p>{{end}}
 <table><thead><tr><th class="n">Messages</th><th>Address</th><th>Name</th></tr></thead><tbody>
 {{- $s := .Search}}{{range .Senders}}
 <tr><td class="n">{{number .Count}}</td><td>{{if .Address}}<a href="{{($s.And (from .Address)).To "messages"}}">{{.Address}}</a>{{else}}no address{{end}}</td><td class="muted">{{.Name}}</td></tr>

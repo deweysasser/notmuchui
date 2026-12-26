@@ -60,6 +60,7 @@ th, td { padding: .4rem .9rem .4rem 0; border-bottom: 1px solid var(--line); ver
 .tag { display: inline-block; font-size: .8rem; line-height: 1.35; padding: 0 .45rem; border-radius: 4px; background: var(--tint); color: var(--ink); text-decoration: none; }
 .effect .tag { font-size: 1rem; padding: .1rem .6rem; }
 .tag.remove { background: var(--bad-tint); }
+.senders ul { margin: .3rem 0 1rem; padding-left: 1.2rem; }
 .pager { display: flex; gap: 1.2rem; margin: 1rem 0; }
 .change { margin: 1.5rem 0; }
 form.change[id] { border-top: 2px solid var(--main); padding-top: .2rem; }

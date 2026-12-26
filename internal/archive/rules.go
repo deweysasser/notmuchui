@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -18,53 +19,85 @@ func (a *Archive) loadRules(ctx context.Context) error {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	// Another version of notmuch may see them differently.
-	a.check(ctx, a.rules)
+	// Another version of notmuch, or other settings, may see them differently.
+	// If that cannot be told now, the old file stays.
+	if err := a.check(ctx, a.rules); err != nil {
+		return err
+	}
 	return a.writeRules(a.rules)
 }
 
-// check fills in what is not stored: the matches, and rules that broke.
-func (a *Archive) check(ctx context.Context, rules []mail.Rule) {
-	exprs := make([]string, len(rules))
-	for i := range rules {
-		e, err := rules[i].Query.ForChange()
-		if err != nil {
-			e = "(and" // counts fails, and the loop below says why
-		}
-		exprs[i] = e
-	}
-	if counts, err := a.counts(ctx, exprs); err == nil {
-		for i := range rules {
-			rules[i].Matches, rules[i].Broken = counts[i], ""
-		}
-		return
-	}
+// check fills in how many messages each rule matches, and which rules cannot be
+// used. It gives an error if the archive does not answer, which says nothing
+// about the rules.
+func (a *Archive) check(ctx context.Context, rules []mail.Rule) error {
+	var good []*mail.Rule
+	var exprs []string
 	for i := range rules {
 		r := &rules[i]
 		r.Matches, r.Broken = 0, ""
-		_, err := r.Query.ForChange()
+		e, err := r.Query.ForChange()
 		if err == nil {
-			r.Matches, err = a.count(ctx, exprs[i])
+			err = a.allowed(r.Tags, true)
 		}
 		if err != nil {
 			r.Broken = mail.AsError(err).Text
+			continue
+		}
+		good, exprs = append(good, r), append(exprs, e)
+	}
+	if counts, err := a.counts(ctx, exprs); err == nil {
+		for i, n := range counts {
+			good[i].Matches = n
+		}
+		return nil
+	}
+	for i, r := range good {
+		var err error
+		if r.Matches, err = a.count(ctx, exprs[i]); err == nil {
+			continue
+		}
+		// It is the rule's fault only if other queries work and it fails again.
+		if _, err := a.count(ctx, "()"); err != nil {
+			return err
+		}
+		if r.Matches, err = a.count(ctx, exprs[i]); err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			r.Broken = mail.AsError(err).Text
 		}
 	}
+	return nil
 }
 
 func (a *Archive) Rules(ctx context.Context) ([]mail.Rule, error) {
 	a.mu.Lock()
 	rules := slices.Clone(a.rules)
 	a.mu.Unlock()
-	a.check(ctx, rules)
-	return rules, ctx.Err()
+	if err := a.check(ctx, rules); err != nil {
+		return nil, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	changed := false
+	for _, r := range rules {
+		if i := index(a.rules, r.ID); i >= 0 && a.rules[i].When.Equal(r.When) && a.rules[i].Broken != r.Broken {
+			a.rules[i].Broken = r.Broken
+			changed = true
+		}
+	}
+	if changed {
+		return rules, a.storeRules(a.rules)
+	}
+	return rules, nil
 }
 
 func (a *Archive) SaveRule(ctx context.Context, who string, r mail.Rule, confirmed bool) (mail.Rule, error) {
 	r.Query = r.Query.Clean()
-	r.Name = strings.Join(strings.Fields(r.Name), " ")
-	if r.Name == "" || len(r.Name) > 200 || mail.CheckID(r.Name) != nil {
-		return r, mail.Invalid("Give the rule a name of up to 200 characters.")
+	var err error
+	if r.Name, err = mail.CheckName(r.Name); err != nil {
+		return r, err
 	}
 	expr, err := r.Query.ForChange()
 	if err == nil {
@@ -84,6 +117,14 @@ func (a *Archive) SaveRule(ctx context.Context, who string, r mail.Rule, confirm
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	rules := slices.Clone(a.rules)
+	if r.ID == "" {
+		// The same form sent twice makes one rule.
+		for _, old := range rules {
+			if old.Name == r.Name && reflect.DeepEqual(old.Query, r.Query) && old.Tags.String() == r.Tags.String() {
+				r.ID = old.ID
+			}
+		}
+	}
 	if r.ID == "" {
 		if len(rules) >= maxRules {
 			return r, mail.Invalid("There are too many rules.")
@@ -150,8 +191,7 @@ func (a *Archive) writeRules(rules []mail.Rule) error {
 	b.WriteString("# Run after indexing: notmuch tag --batch --input=THIS_FILE\n")
 	for _, r := range rules {
 		expr, err := r.Query.ForChange()
-		// allowed: the site's settings may have changed since it was saved.
-		if !r.On || r.Broken != "" || err != nil || a.allowed(r.Tags, true) != nil {
+		if !r.On || r.Broken != "" || err != nil {
 			continue
 		}
 		b.WriteString(r.Tags.Batch() + " -- " + mail.Phrase("sexp", a.onNew(expr)) + "\n")
