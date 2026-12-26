@@ -88,8 +88,15 @@ func (q Query) With(t Term) Query {
 // notmuch has them for the field.
 func Phrase(field, value string) string {
 	if field == "from" || field == "subject" {
-		value = strings.TrimLeft(value, "/") // even in quotes, this starts a regular expression
-		if !indexed(value) {
+		words := strings.TrimLeft(value, "/") // even in quotes, this starts a regular expression
+		switch {
+		case indexed(words):
+			value = words
+		case strings.TrimSpace(value) == "":
+			return none(field)
+		case field == "from":
+			return `from:"/(^|[ <,])` + double(expression(value)) + `($|[ >,])/"`
+		default:
 			return Part(field, value)
 		}
 	}
@@ -102,8 +109,14 @@ func Phrase(field, value string) string {
 // Part returns a term for text anywhere in a From or Subject header, also
 // inside a word. It is slower than Phrase, and minds upper and lower case.
 func Part(field, text string) string {
+	if strings.TrimSpace(text) == "" {
+		return none(field)
+	}
 	return field + `:"/` + double(expression(text)) + `/"`
 }
+
+// none matches an empty header. Without ^$ it would match every message.
+func none(field string) string { return field + `:"/^$/"` }
 
 // double writes quotes the way the query syntax does inside quotes.
 func double(s string) string { return strings.ReplaceAll(s, `"`, `""`) }
