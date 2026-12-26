@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -96,7 +97,7 @@ func kind(err error) mail.Kind {
 
 func wait(t *testing.T, s mail.Service, c mail.Change) mail.Change {
 	t.Helper()
-	for range 500 {
+	for range 3000 {
 		c = check(s.Change(t.Context(), c.ID))
 		if !c.Busy() {
 			return c
@@ -387,22 +388,261 @@ func TestInterruptedChange(t *testing.T) {
 			t.Error("two helpers use the same state")
 		}
 		a.Close()
-		c.Status = mail.Running
-		file := filepath.Join(h.Dir, "state", "changes", c.ID+".json")
-		if err := os.WriteFile(file, check(json.Marshal(c)), 0o600); err != nil {
-			t.Fatal(err)
+		done := c
+		for _, status := range []mail.Status{mail.Running, mail.Undoing, mail.Waiting} {
+			c = done
+			c.Status = status
+			if status == mail.Waiting {
+				c.Changed = 0
+			}
+			file := filepath.Join(h.Dir, "state", "changes", c.ID+".json")
+			if err := os.WriteFile(file, check(json.Marshal(c)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			a = open(t, h)
+			c = check(a.Change(t.Context(), c.ID))
+			if c.Status != mail.Interrupted || c.CanUndo() == (status == mail.Waiting) || c.Error == "" {
+				t.Errorf("%s: %+v", status, c)
+			}
+			if c.CanUndo() {
+				wait(t, a, check(a.Undo(t.Context(), "me", c.ID, false)))
+				if h.Run("dump") != before {
+					t.Error("not undone")
+				}
+			}
+			a.Close()
+		}
+	})
+}
+
+// wrap returns a setup whose program runs script first, and then the real one.
+func wrap(t *testing.T, h *testmail.Home, script string) archive.Config {
+	t.Helper()
+	c := config(h)
+	c.Program = filepath.Join(h.Dir, "wrap")
+	text := "#!/bin/sh\nD='" + h.Dir + "'\n" + script + "\nexec '" + h.Program + "' \"$@\"\n"
+	if err := os.WriteFile(c.Program, []byte(text), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func start(t *testing.T, c archive.Config) *archive.Archive {
+	t.Helper()
+	a, err := archive.Open(t.Context(), c, zerolog.Nop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a
+}
+
+func touch(t *testing.T, file string) {
+	t.Helper()
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestFailedChange(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		// The third step fails. The journal must be there before each one.
+		c := wrap(t, h, `[ "$1" = tag ] && { grep -q added "$D"/state/changes/*.ids || exit 1; echo >>"$D/n"; [ $(wc -l <"$D/n") = 3 ] && { echo boom >&2; exit 1; }; }`)
+		c.Step = 3
+		a := start(t, c)
+		defer a.Close()
+		before := h.Run("dump")
+		got := apply(t, a, terms("*"), mail.Tags{Add: []string{"t"}, Remove: []string{"unread"}})
+		if got.Status != mail.Failed || !strings.Contains(got.Error, "boom") || got.Finished != 6 || got.Changed != 9 || !got.CanUndo() {
+			t.Errorf("%+v", got)
+		}
+		if n := h.Run("count", "tag:t and not tag:unread"); n != "6" {
+			t.Error(n)
+		}
+		if got = wait(t, a, check(a.Undo(t.Context(), "me", got.ID, false))); got.Status != mail.Undone || h.Run("dump") != before {
+			t.Errorf("not undone: %+v", got)
+		}
+	})
+}
+
+// Stopping ends a change between steps, and those waiting never begin.
+func TestStopDuringChange(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		c := wrap(t, h, `[ "$1" = tag ] && { echo >>"$D/n"; [ $(wc -l <"$D/n") = 2 ] && { touch "$D/there"; while [ ! -e "$D/go" ]; do sleep 0.02; done; }; }`)
+		c.Step = 2
+		a := start(t, c)
+		before := h.Run("dump")
+		request := func(tag string) (mail.Change, error) {
+			r := mail.Request{Query: terms("*"), Tags: mail.Tags{Add: []string{tag}}}
+			r.Preview = check(a.Preview(t.Context(), r.Query, r.Tags))
+			return a.Apply(t.Context(), "me", r)
+		}
+		first := check(request("t"))
+		for range 500 {
+			if _, err := os.Stat(filepath.Join(h.Dir, "there")); err == nil {
+				break
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		second := check(request("u"))
+		if now := check(a.Change(t.Context(), first.ID)); now.Status != mail.Running || now.Finished != 2 || now.Matched != 10 {
+			t.Errorf("%+v", now)
+		}
+		if now := check(a.Change(t.Context(), second.ID)); now.Status != mail.Waiting {
+			t.Errorf("two changes at once: %+v", now)
+		}
+		for range 18 {
+			check(request("v"))
+		}
+		if _, err := request("v"); kind(err) != mail.KindConflict {
+			t.Error("no limit to waiting changes", err)
+		}
+		closed := make(chan struct{})
+		go func() { a.Close(); close(closed) }()
+		select {
+		case <-closed:
+			t.Error("did not wait for the step")
+		case <-time.After(200 * time.Millisecond):
+		}
+		touch(t, filepath.Join(h.Dir, "go"))
+		<-closed
+		if n := h.Run("count", "tag:t") + h.Run("count", "tag:u or tag:v"); n != "40" {
+			t.Error(n)
 		}
 		a = open(t, h)
 		defer a.Close()
-		c = check(a.Change(t.Context(), c.ID))
-		if c.Status != mail.Interrupted || !c.CanUndo() {
-			t.Errorf("%+v", c)
+		now := check(a.Change(t.Context(), first.ID))
+		if now.Status != mail.Interrupted || now.Changed != 4 || !now.CanUndo() {
+			t.Errorf("%+v", now)
 		}
-		wait(t, a, check(a.Undo(t.Context(), "me", c.ID, false)))
+		if now := check(a.Change(t.Context(), second.ID)); now.Status != mail.Interrupted || now.CanUndo() {
+			t.Errorf("%+v", now)
+		}
+		wait(t, a, check(a.Undo(t.Context(), "me", first.ID, false)))
 		if h.Run("dump") != before {
 			t.Error("not undone")
 		}
 	})
+}
+
+func TestOldAndDamagedChanges(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		open(t, h).Close()
+		dir := filepath.Join(h.Dir, "state", "changes")
+		for i := range 100 {
+			c := mail.Change{ID: fmt.Sprintf("2020%04d", i), Status: mail.Done, Changed: 1}
+			if err := os.WriteFile(filepath.Join(dir, c.ID+".json"), check(json.Marshal(c)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			touch(t, filepath.Join(dir, c.ID+".ids"))
+		}
+		touch(t, filepath.Join(dir, "20190000.json"))
+		a := open(t, h)
+		defer a.Close()
+		apply(t, a, terms("*"), mail.Tags{Add: []string{"t"}})
+		if n := len(check(a.Changes(t.Context()))); n != 100 {
+			t.Error(n)
+		}
+		for name, want := range map[string]bool{"20200000.json": false, "20200000.ids": false, "20200001.json": true, "20190000.json.bad": true} {
+			if _, err := os.Stat(filepath.Join(dir, name)); (err == nil) != want {
+				t.Error(name, err)
+			}
+		}
+	})
+}
+
+// Rules are held to the site's settings and to the notmuch of today.
+func TestRulesAreCheckedAgain(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		c := wrap(t, h, "")
+		c.Watch = 20 * time.Millisecond
+		a := start(t, c)
+		file := filepath.Join(h.Dir, "state", "rules.batch")
+		has := func(s string) bool { return strings.Contains(string(check(os.ReadFile(file))), s) }
+		for _, tag := range []string{"one", "two", "keep"} {
+			check(a.SaveRule(t.Context(), "me", mail.Rule{Name: tag, Query: terms("from:bob"), Tags: mail.Tags{Add: []string{tag}}, On: true}, false))
+		}
+		old := check(os.Open(file))
+		defer old.Close()
+		rules := check(a.Rules(t.Context()))
+		if err := a.MoveRule(t.Context(), rules[0].ID, 1); err != nil {
+			t.Fatal(err)
+		}
+		if text := string(check(io.ReadAll(old))); strings.Index(text, "+one") > strings.Index(text, "+two") {
+			t.Error("the file was changed in place")
+		}
+		if text := string(check(os.ReadFile(file))); strings.Index(text, "+one") < strings.Index(text, "+two") {
+			t.Error("the rule did not move down")
+		}
+		if info := check(os.Stat(file)); info.Mode().Perm() != 0o640 {
+			t.Error(info.Mode())
+		}
+		_, err := a.SaveRule(t.Context(), "me", mail.Rule{Name: "bad", Query: terms("date:rubbish.."), Tags: mail.Tags{Add: []string{"bad"}}, On: true}, false)
+		if kind(err) != mail.KindInvalid || has("+bad") {
+			t.Error("a broken rule was stored", err)
+		}
+		// A new notmuch that knows no from: any more.
+		next := wrap(t, h, `[ "$1" = count ] && { [ "$4" = --batch ] || case "$*" in *from:bob*) echo no >&2; exit 1; esac; [ "$4" != --batch ] || exit 1; }`)
+		later := time.Now().Add(time.Hour)
+		if err := os.Chtimes(next.Program, later, later); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; has("+one"); i++ {
+			if i > 500 {
+				t.Fatal("rules were not checked with the new program")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		a.Close()
+		c = config(h)
+		c.Reserved = []string{"keep"}
+		a = start(t, c)
+		defer a.Close()
+		if has("+keep") || !has("+one") {
+			t.Error("the rules do not follow the settings")
+		}
+	})
+}
+
+func TestBadPrograms(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		if _, err := archive.Open(t.Context(), wrap(t, h, `[ "$1" = config ] && { "`+program+`" "$@" | grep -v sexp; exit; }`), zerolog.Nop()); err == nil {
+			t.Error("runs without s-expressions")
+		}
+		a := start(t, wrap(t, h, `[ "$1" = address ] && { [ -e "$D/slow" ] && exec sleep 30; echo "[]"; exit 1; }`))
+		defer a.Close()
+		if _, err := a.Senders(t.Context(), nil); err == nil {
+			t.Error("took half an answer")
+		}
+		touch(t, filepath.Join(h.Dir, "slow"))
+		ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+		defer cancel()
+		begin := time.Now()
+		if _, err := a.Senders(ctx, nil); err == nil || time.Since(begin) > 10*time.Second {
+			t.Error("the program was not stopped", err)
+		}
+	})
+}
+
+func TestOtherHelpers(t *testing.T) {
+	dir := check(os.MkdirTemp("", "nmui"))
+	defer os.RemoveAll(dir)
+	socket := filepath.Join(dir, "s")
+	c := NewClient(socket)
+	if _, err := c.Info(t.Context()); err == nil || !strings.Contains(mail.AsError(err).Text, "does not answer") {
+		t.Error(err)
+	}
+	l := check(net.Listen("unix", socket))
+	s := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "{}") })}
+	go func() { _ = s.Serve(l) }()
+	defer s.Close()
+	if _, err := c.Info(t.Context()); err == nil || !strings.Contains(mail.AsError(err).Text, "another version") {
+		t.Error(err)
+	}
 }
 
 // Changes made here and by other writers at the same time all arrive.
@@ -414,7 +654,11 @@ func TestOtherWriters(t *testing.T) {
 		var wg sync.WaitGroup
 		wg.Go(func() {
 			for i := range 10 {
-				h.Run("tag", fmt.Sprintf("+w%d", i), "*")
+				cmd := exec.Command(program, "tag", fmt.Sprintf("+w%d", i), "*")
+				cmd.Env = append(os.Environ(), "NOTMUCH_CONFIG="+h.Config)
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Errorf("%v: %s", err, out)
+				}
 			}
 		})
 		for i := range 10 {

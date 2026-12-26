@@ -3,6 +3,7 @@
 {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
 <p class="effect">{{template "tags" .Tags}}</p>
 {{template "conditions" .Search}}
+{{if and (eq .Status "running") .Matched}}<p>{{number .Finished}} of {{number .Matched}} {{plural .Matched "message" "messages"}}</p>{{end}}
 {{if .Busy}}<p>This page updates by itself. While the archive's index job runs, a change can take minutes. You can leave this page.</p>
 {{else}}
 {{if and (or (eq .Status "done") (eq .Status "undone")) (gt .Shown .Matched)}}<p>The preview showed {{number .Shown}}. {{$n := minus .Shown .Matched}}{{number $n}} {{plural $n "was" "were"}} changed or removed since, and left alone.</p>{{end}}

@@ -109,7 +109,7 @@ func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
 		return err
 	}
 	defer a.Close()
-	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(l.Port)))
+	listener, err := l.listen()
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,13 @@ func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
 		return err
 	}
 	fmt.Printf("Open %s/login?token=%s\nThis address gives access to your mail. Stop with Ctrl-C.\n", address, token)
-	return serve(ctx, listener, site)
+	err = serve(ctx, listener, site)
+	fmt.Fprintln(os.Stderr, "Stopping. A change that is under way ends within seconds, and can be undone later.")
+	return err
+}
+
+func (l Local) listen() (net.Listener, error) {
+	return net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(l.Port)))
 }
 
 // Archive runs a helper.

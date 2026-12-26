@@ -31,6 +31,9 @@ func Each(t *testing.T, f func(*testing.T, string)) {
 		}
 	}
 	if len(programs) == 0 {
+		if os.Getenv("NOTMUCHUI_REQUIRE_PROGRAMS") != "" {
+			t.Fatal("neither notmuch nor notmuchmore is installed; name them in NOTMUCHUI_TEST_PROGRAMS")
+		}
 		t.Skip("neither notmuch nor notmuchmore is installed")
 	}
 	for _, p := range programs {

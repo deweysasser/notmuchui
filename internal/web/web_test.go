@@ -1,10 +1,14 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -58,7 +62,9 @@ func newProvider(t *testing.T) *provider {
 		http.Redirect(w, r, p.asked.Get("redirect_uri")+"?code=c&state="+url.QueryEscape(p.asked.Get("state")), http.StatusFound)
 	})
 	mux.HandleFunc("/token", func(w http.ResponseWriter, r *http.Request) {
-		if r.FormValue("code") != "c" || r.FormValue("code_verifier") == "" {
+		sum := sha256.Sum256([]byte(r.FormValue("code_verifier")))
+		if r.FormValue("code") != "c" || p.asked.Get("code_challenge_method") != "S256" ||
+			base64.RawURLEncoding.EncodeToString(sum[:]) != p.asked.Get("code_challenge") {
 			http.Error(w, "no", http.StatusBadRequest)
 			return
 		}
@@ -455,6 +461,30 @@ func TestJourney(t *testing.T) {
 		if status, _ = s.post(c, "/a/a/apply", hidden(body)); status != http.StatusUnprocessableEntity {
 			t.Error("not confirmed, but", status)
 		}
+		// The same questions come again when a tag returns in another way.
+		q = url.Values{"q": {"from:bob"}, "remove": {"purge"}, "now": {"1"}}
+		h.Run("tag", "+purge", "from:bob")
+		_, body = s.get(c, "/a/a/preview?"+q.Encode())
+		s.post(c, "/a/a/apply", hidden(body))
+		changes = check(a.Changes(t.Context()))
+		for i := 0; changes[0].Busy(); i++ {
+			if i > 500 {
+				t.Fatal("the change does not end")
+			}
+			time.Sleep(20 * time.Millisecond)
+			changes = check(a.Changes(t.Context()))
+		}
+		if status, _ = s.post(c, "/a/a/undo", url.Values{"id": {changes[0].ID}}); status != http.StatusUnprocessableEntity || h.Run("count", "tag:purge") != "0" {
+			t.Error("undo put purge back unasked", status)
+		}
+		rule := mail.Rule{Name: "p", Query: mail.Query{{Text: "from:bob"}}, Tags: mail.Tags{Add: []string{"purge"}}}
+		rule = check(a.SaveRule(t.Context(), "me", rule, true))
+		s.post(c, "/a/a/rules/turn", url.Values{"id": {rule.ID}, "on": {"1"}})
+		for _, r := range check(a.Rules(t.Context())) {
+			if r.ID == rule.ID && r.On {
+				t.Error("a dangerous rule was turned on unasked")
+			}
+		}
 		if status, _ = s.get(c, "/a/a/apply"); status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
 			t.Error("a GET can change tags", status)
 		}
@@ -474,4 +504,85 @@ func TestSessionsPerUser(t *testing.T) {
 	if _, ok := s.get(keys[499]); !ok {
 		t.Error("the newest session is gone")
 	}
+}
+
+func TestHeadersAndCookies(t *testing.T) {
+	s := newSite(t, none{t: t}, none{t: t})
+	s.p.next = map[string]any{"sub": "x", "groups": []string{"a", "b"}}
+	c := s.browser()
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	next := s.URL + "/login?next=" + url.QueryEscape("https://evil.example/")
+	cookies := 0
+	for range 3 {
+		r, err := c.Get(next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		for _, k := range r.Cookies() {
+			if cookies++; !k.HttpOnly || !k.Secure || k.SameSite != http.SameSiteLaxMode || k.MaxAge > 12*3600 {
+				t.Errorf("%+v", k)
+			}
+		}
+		next = r.Header.Get("Location")
+	}
+	if next != "/" || cookies < 2 {
+		t.Error(next, cookies)
+	}
+	r, err := c.Get(s.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	csp := r.Header.Get("Content-Security-Policy")
+	for _, want := range []string{"default-src 'none'", "script-src 'self'", "frame-ancestors 'none'", "form-action 'self'"} {
+		if !strings.Contains(csp, want) {
+			t.Error(csp)
+		}
+	}
+	if strings.Contains(csp, "unsafe") || r.Header.Get("Cache-Control") != "no-store" || r.Header.Get("Strict-Transport-Security") == "" {
+		t.Error(r.Header)
+	}
+}
+
+func TestSessionExpires(t *testing.T) {
+	s := store[User]{life: -time.Second, limit: 1}
+	if _, ok := s.get(s.put("x", User{})); ok {
+		t.Error("an expired session works")
+	}
+}
+
+type secretive struct{ mail.Service }
+
+func (secretive) Info(context.Context) (mail.Info, error) {
+	return mail.Info{}, errors.New("hidden-one")
+}
+func (secretive) Senders(context.Context, mail.Query) (mail.Senders, error) {
+	return mail.Senders{}, mail.Internal("hidden-two")
+}
+
+func TestLogsHoldNoSearches(t *testing.T) {
+	if _, err := New(Config{PublicURL: "http://x.example", OIDC: &OIDC{}}, zerolog.Nop()); err == nil {
+		t.Error("sign-in without https")
+	}
+	var log bytes.Buffer
+	s, err := New(Config{PublicURL: "http://127.0.0.1:1", LocalToken: "hidden-token", Archives: []Archive{{Name: "m", Service: secretive{}}}}, zerolog.New(&log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest("GET", "/login?token=hidden-token", nil))
+	r := httptest.NewRequest("GET", "/a/m/senders?q=hidden-three", nil)
+	r.AddCookie(w.Result().Cookies()[0])
+	s.ServeHTTP(httptest.NewRecorder(), r)
+	if text := log.String(); strings.Contains(text, "hidden") || !strings.Contains(text, "senders") {
+		t.Error(text)
+	}
+}
+
+func check[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }

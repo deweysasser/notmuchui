@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -71,6 +72,7 @@ func Handler(s mail.Service, log zerolog.Logger) http.Handler {
 	for name, op := range operations {
 		mux.HandleFunc("POST /v1/"+name, func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			w.Header().Set(buildHeader, build)
 			var p params
 			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest))
 			d.DisallowUnknownFields()
@@ -98,6 +100,24 @@ func Handler(s mail.Service, log zerolog.Logger) http.Handler {
 	return mux
 }
 
+// build tells whether both ends are the same program. They are deployed
+// together, so nothing else is promised to work.
+var build = func() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ""
+	}
+	id := info.Main.Version
+	for _, s := range info.Settings {
+		if s.Key == "vcs.revision" {
+			id += " " + s.Value
+		}
+	}
+	return id
+}()
+
+const buildHeader = "Notmuchui-Build"
+
 // Status is the HTTP status for a kind of error.
 func Status(k mail.Kind) int {
 	switch k {
@@ -112,13 +132,17 @@ func Status(k mail.Kind) int {
 	}
 }
 
+// answerTime is more than any request needs: helpers limit each command, and
+// changes do not wait.
+const answerTime = 150 * time.Second
+
 // Client is a mail.Service at the other end of a socket.
 type Client struct{ http http.Client }
 
 var _ mail.Service = (*Client)(nil)
 
 func NewClient(socket string) *Client {
-	return &Client{http.Client{Transport: &http.Transport{
+	return &Client{http.Client{Timeout: answerTime, Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			return (&net.Dialer{Timeout: 5 * time.Second}).DialContext(ctx, "unix", socket)
 		},
@@ -138,9 +162,15 @@ func call[T any](ctx context.Context, c *Client, op string, p params) (T, error)
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return out, err
+		if ctx.Err() != nil {
+			return out, ctx.Err()
+		}
+		return out, errors.Join(mail.Internal("The helper of this archive does not answer. It may be starting; try again shortly."), err)
 	}
 	defer resp.Body.Close()
+	if resp.Header.Get(buildHeader) != build {
+		return out, mail.Internal("The helper of this archive is another version of notmuchui. It must be restarted.")
+	}
 	d := json.NewDecoder(io.LimitReader(resp.Body, maxAnswer))
 	if resp.StatusCode != http.StatusOK {
 		var e mail.Error

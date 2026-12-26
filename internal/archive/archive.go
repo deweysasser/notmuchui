@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -31,6 +32,8 @@ type Config struct {
 	NewTag        string
 	Danger        map[string]string // tag to reason
 	Reserved      []string          // tags not to touch; a final * matches any ending
+	Step          int               // messages to change at once; 0 for the default
+	Watch         time.Duration     // how often to look for a new notmuch; 0 for the default
 }
 
 // Archive implements mail.Service.
@@ -40,6 +43,10 @@ type Archive struct {
 	info mail.Info
 	root string // of the mail, for folder names
 	lock *os.File
+
+	ctx    context.Context // of changes
+	cancel context.CancelFunc
+	stop   chan struct{} // closed when no further step should begin
 
 	work    sync.Mutex // held by the running change
 	jobs    sync.WaitGroup
@@ -56,7 +63,11 @@ const exclude, sexp = "--exclude=false", "--query=sexp"
 
 // Open checks the program and loads the rules and changes.
 func Open(ctx context.Context, cfg Config, log zerolog.Logger) (*Archive, error) {
-	a := &Archive{cfg: cfg, log: log}
+	if cfg.Step <= 0 {
+		cfg.Step = 2000
+	}
+	a := &Archive{cfg: cfg, log: log, stop: make(chan struct{})}
+	a.ctx, a.cancel = context.WithCancel(context.Background())
 	version, err := a.read(ctx, nil, "--version")
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", cfg.Program, err)
@@ -103,12 +114,57 @@ func Open(ctx context.Context, cfg Config, log zerolog.Logger) (*Archive, error)
 		_ = a.lock.Close()
 		return nil, err
 	}
+	go a.watch()
 	return a, nil
 }
 
-// Close waits for changes that are under way.
+// watch checks the rules again when the notmuch program is replaced, since
+// notmuch stops at the first rule that it cannot read.
+func (a *Archive) watch() {
+	state := func() string {
+		path, err := exec.LookPath(a.cfg.Program)
+		if err != nil {
+			return ""
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			return ""
+		}
+		return info.ModTime().String()
+	}
+	tick := time.NewTicker(a.cfg.watchTime())
+	defer tick.Stop()
+	for known := state(); ; {
+		select {
+		case <-a.stop:
+			return
+		case <-tick.C:
+		}
+		if now := state(); now != "" && now != known {
+			if _, err := a.Rules(a.ctx); err != nil {
+				a.log.Error().Err(err).Msg("cannot check the rules")
+				continue
+			}
+			known = now
+		}
+	}
+}
+
+func (c Config) watchTime() time.Duration {
+	if c.Watch > 0 {
+		return c.Watch
+	}
+	return time.Minute
+}
+
+// Close lets the step under way end, unless it takes long, as when it waits
+// for the index job. Changes that did not finish are marked as interrupted.
 func (a *Archive) Close() error {
+	close(a.stop)
+	late := time.AfterFunc(stopTime, a.cancel)
 	a.jobs.Wait()
+	late.Stop()
+	a.cancel()
 	return a.lock.Close()
 }
 
@@ -167,7 +223,8 @@ func decode(out []byte, v any) error {
 
 func (a *Archive) Summary(ctx context.Context) (mail.Summary, error) {
 	var s mail.Summary
-	tags, err := a.list(ctx, "search", "--output=tags", "--format=json", exclude, sexp, "--", "()")
+	// Only for a plain * does notmuch not read every message.
+	tags, err := a.list(ctx, "search", "--output=tags", "--format=json", exclude, "--", "*")
 	if err != nil {
 		return s, err
 	}
