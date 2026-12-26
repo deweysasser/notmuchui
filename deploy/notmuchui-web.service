@@ -1,0 +1,26 @@
+[Unit]
+Description=notmuchui web server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=notmuchui
+Group=notmuchui
+LoadCredential=oidc-secret:/etc/notmuchui/oidc-secret
+ExecStart=/usr/local/bin/notmuchui web --config /etc/notmuchui/web.yaml
+Restart=on-failure
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

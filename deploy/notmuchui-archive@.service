@@ -1,0 +1,30 @@
+[Unit]
+Description=notmuchui helper for the archive %i
+Requires=notmuchui-archive@%i.socket
+
+[Service]
+# Set for each archive with `systemctl edit notmuchui-archive@NAME.service`:
+#   User=, Group=      who owns the index and the mail
+#   ReadWritePaths=    the index, and the mail if maildir.synchronize_flags is on
+#   Environment=       NOTMUCH_CONFIG=...
+#   ExecStart=         an empty line, then the command with other options
+UMask=0007
+StateDirectory=notmuchui/%i
+StateDirectoryMode=0750
+ExecStart=/usr/local/bin/notmuchui archive --program notmuch
+Restart=on-failure
+# A change that is under way is finished first.
+TimeoutStopSec=15min
+KillMode=mixed
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
