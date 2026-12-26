@@ -29,13 +29,18 @@ type store[T any] struct {
 	m     map[[32]byte]entry[T]
 }
 
+const perOwner = 20
+
 type entry[T any] struct {
 	value T
+	owner string
 	end   time.Time
 }
 
-// put returns the key. It gives "" when the store is full.
-func (s *store[T]) put(v T) string {
+// put returns the key. An owner has a limited number of values, of which the
+// oldest is dropped, so that nobody can fill the store alone. When the store is
+// full it gives "".
+func (s *store[T]) put(owner string, v T) string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now()
@@ -49,11 +54,24 @@ func (s *store[T]) put(v T) string {
 			return ""
 		}
 	}
+	var oldest [32]byte
+	n := 0
+	for k, e := range s.m {
+		if e.owner == owner {
+			if n == 0 || e.end.Before(s.m[oldest].end) {
+				oldest = k
+			}
+			n++
+		}
+	}
+	if n >= perOwner {
+		delete(s.m, oldest)
+	}
 	if s.m == nil {
 		s.m = map[[32]byte]entry[T]{}
 	}
 	key := rand.Text() + rand.Text()
-	s.m[sha256.Sum256([]byte(key))] = entry[T]{v, now.Add(s.life)}
+	s.m[sha256.Sum256([]byte(key))] = entry[T]{v, owner, now.Add(s.life)}
 	return key
 }
 
@@ -105,7 +123,12 @@ const sessionCookie, loginCookie = "notmuchui", "notmuchui-login"
 func (s *Site) user(r *http.Request) (User, bool) { return s.sessions.get(s.cookie(r, sessionCookie)) }
 
 func (s *Site) signIn(w http.ResponseWriter, r *http.Request, u User, next string) {
-	key := s.sessions.put(u)
+	if len(s.archives(u)) == 0 {
+		s.render(w, http.StatusForbidden, "error", view{Title: "No archive", Data: "You are signed in as " + u.Name + ", but no archive is set up for you."})
+		return
+	}
+	s.sessions.drop(s.cookie(r, sessionCookie))
+	key := s.sessions.put(u.Subject, u)
 	if key == "" {
 		s.fail(w, r, http.StatusServiceUnavailable, "Too many people are signed in.")
 		return

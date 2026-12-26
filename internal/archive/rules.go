@@ -194,7 +194,7 @@ func (a *Archive) writeRules(rules []mail.Rule) error {
 		if !r.On || r.Broken != "" || err != nil {
 			continue
 		}
-		b.WriteString(r.Tags.Batch() + " -- " + mail.Phrase("sexp", a.onNew(expr)) + "\n")
+		b.WriteString(r.Tags.Batch() + " -- " + mail.Sexp(a.onNew(expr)) + "\n")
 	}
 	return save(a.info.RulesFile, 0o640, []byte(b.String()))
 }

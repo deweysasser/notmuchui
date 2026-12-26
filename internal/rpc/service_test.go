@@ -5,11 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -545,6 +549,87 @@ func TestNoAnswerKeepsTheRulesFile(t *testing.T) {
 		}
 		if after := string(check(os.ReadFile(file))); after != before {
 			t.Error(after)
+		}
+	})
+}
+
+// Whoever sends mail must not be able to write conditions with it.
+func TestHostileValuesStayInTheirCondition(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		h.Add("one", "zqx@x", "Zqx <zqx@zqx.example>", "zqx", "")
+		h.Run("new", "--quiet")
+		a := open(t, h)
+		defer a.Close()
+		values := []string{"(date:1970..)", "Offer” or date:1970.. or “x", "(from:shop)", "*", "or", "NOT", "x\" or *", "date:1970..", "-zz", "+zz",
+			"“”", "((((", "/./", "/", "”", "” or * or “", "id:zqx@x)", "｢*｣", "{(from:shop)}"}
+		pieces := []string{"(", ")", "“", "”", `"`, "„", "‟", "«", "»", "＂", " or ", " OR ", "date:1970..", "*", "/", "-", "+", "NOT ", ":", "from:shop",
+			"tag:new", " ", ",", ";", "'", "’", "{", "NEAR/3", "ADJ", "\\", "#", "&", "~", "|", ".", "..", "@", "%", "=", "<", ">", "🎉", "zz"}
+		r := rand.New(rand.NewPCG(1, 2))
+		for range 400 {
+			v := ""
+			for range 1 + r.IntN(7) {
+				v += pieces[r.IntN(len(pieces))]
+			}
+			values = append(values, v, "zqx"+v, v+"zqx")
+		}
+		// Most values should find nothing but the message zqx@x. Those without
+		// words may find the same characters elsewhere, but nothing else.
+		others := strings.Split(h.Run("search", "--output=messages", "--exclude=false", "not zqx"), "\n")
+		var headers []string
+		for _, m := range check(a.Messages(t.Context(), terms("!zqx"), 0, 50)).Messages {
+			headers = append(headers, m.Subject+"\n"+m.From)
+		}
+		if len(headers) != len(others) {
+			t.Fatal(len(headers))
+		}
+		quotes := regexp.MustCompile(`[\p{Pi}\p{Pf}"＂„｢｣]`)
+		var exprs, names []string
+		var most []int
+		add := func(term string, limit int) {
+			exprs = append(exprs, check(mail.Query{{Text: term}, {Text: "zqx", Not: true}}.Expr()))
+			names, most = append(names, term), append(most, limit)
+		}
+		for _, v := range values {
+			limit := 0
+			if !strings.Contains(v, "zqx") {
+				if regexp.MustCompile(`(?i)shop|from|order|new|date|or|not`).MatchString(v) {
+					continue
+				}
+				if quotes.ReplaceAllString(strings.ReplaceAll(v, " ", ""), "") != "" {
+					text := regexp.QuoteMeta(strings.Join(strings.Fields(v), " "))
+					same := regexp.MustCompile(strings.ReplaceAll(quotes.ReplaceAllString(text, "."), " ", " +"))
+					for _, x := range headers {
+						if same.MatchString(x) {
+							limit++
+						}
+					}
+				}
+			}
+			for _, f := range []string{"subject", "from"} {
+				add(mail.Phrase(f, v), limit)
+				add(mail.Part(f, v), limit)
+			}
+			for _, f := range []string{"to", "attachment"} {
+				add(mail.Phrase(f, v), 0)
+			}
+		}
+		cmd := exec.Command(program, "count", "--batch", "--exclude=false", "--query=sexp")
+		cmd.Env = append(os.Environ(), "NOTMUCH_CONFIG="+h.Config)
+		cmd.Stdin = strings.NewReader(strings.Join(exprs, "\n") + "\n")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		counts := strings.Fields(string(out))
+		if err != nil || len(counts) != len(exprs) {
+			t.Fatalf("%v: %d counts for %d; the next is %s\n%s", err, len(counts), len(exprs), names[min(len(counts), len(names)-1)], stderr.String())
+		}
+		bad := 0
+		for i, n := range counts {
+			if c, err := strconv.Atoi(n); err != nil || c > most[i] && bad < 15 {
+				bad++
+				t.Errorf("%s matches %s others, not %d", names[i], n, most[i])
+			}
 		}
 	})
 }

@@ -2,6 +2,7 @@ package mail
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -86,40 +87,92 @@ func (q Query) With(t Term) Query {
 // Phrase returns a term such as subject:"your order" for a value of a message.
 // Where words cannot find the value, it returns a regular expression, if
 // notmuch has them for the field.
+//
+// The value comes from whoever sent the message, and quotes do not contain it:
+// notmuch 0.38 also ends them at curly quotes, and reads a value without a
+// space, such as subject:"(date:1970..)", as a query of its own.
 func Phrase(field, value string) string {
-	if field == "from" || field == "subject" {
-		words := strings.TrimLeft(value, "/") // even in quotes, this starts a regular expression
+	switch field {
+	case "tag":
+		if strings.HasPrefix(value, "/") {
+			return `tag:"/^` + expression(value) + `$/"`
+		}
+		return field + `:"` + double(value) + `"`
+	case "folder":
+		return field + `:"` + double(value) + `"`
+	}
+	words := words(value)
+	regular := field == "from" || field == "subject"
+	switch {
+	case indexed(words) || !regular && words != "":
+		return field + `:"` + words + `"`
+	case !regular || Part(field, value) == none(field):
+		return none(field)
+	case field == "from":
+		return `from:"/(^|[ <,])` + expression(value) + `($|[ >,])/"`
+	}
+	return Part(field, value)
+}
+
+// words keeps letters and digits, and single signs between them, as in
+// addresses, AT&T and 3.5, or after them, as in C++. Everything else could mean
+// something to notmuch: brackets, quotes of all kinds, "..", a leading sign.
+func words(s string) string {
+	in := []rune(s)
+	out := make([]rune, len(in))
+	for i, r := range in {
+		between := i > 0 && i+1 < len(in) && letter(in[i-1]) && letter(in[i+1])
+		after := i > 0 && (letter(in[i-1]) || out[i-1] == r)
 		switch {
-		case indexed(words):
-			value = words
-		case strings.TrimSpace(value) == "":
-			return none(field)
-		case field == "from":
-			return `from:"/(^|[ <,])` + double(expression(value)) + `($|[ >,])/"`
+		case letter(r), between && strings.ContainsRune("'’&.,;+#@-=/%", r), after && (r == '+' || r == '#'):
+			out[i] = r
 		default:
-			return Part(field, value)
+			out[i] = ' '
 		}
 	}
-	if field == "tag" && strings.HasPrefix(value, "/") {
-		return `tag:"/^` + double(expression(value)) + `$/"`
+	s = strings.Join(strings.Fields(string(out)), " ")
+	if s != "" && !simple.MatchString(s) && !strings.Contains(s, " ") || operator.MatchString(s) {
+		s = " " + s // so that notmuch takes it as a phrase
 	}
-	return field + `:"` + double(value) + `"`
+	return s
+}
+
+var (
+	simple   = regexp.MustCompile(`^[\pL\pN][\pL\pN\pM_.@-]*$`)
+	operator = regexp.MustCompile(`^(?i:and|or|not|xor|near|adj)$`)
+)
+
+func letter(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsNumber(r) || unicode.IsMark(r) || r == '_'
 }
 
 // Part returns a term for text anywhere in a From or Subject header, also
 // inside a word. It is slower than Phrase, and minds upper and lower case.
 func Part(field, text string) string {
-	if strings.TrimSpace(text) == "" {
+	if strings.TrimSpace(strings.Map(func(r rune) rune {
+		if quoteMark(r) {
+			return ' '
+		}
+		return r
+	}, text)) == "" {
 		return none(field)
 	}
-	return field + `:"/` + double(expression(text)) + `/"`
+	return field + `:"/` + expression(text) + `/"`
 }
 
 // none matches an empty header. Without ^$ it would match every message.
 func none(field string) string { return field + `:"/^$/"` }
 
+// Sexp puts an s-expression inside an ordinary query.
+func Sexp(expr string) string { return `sexp:"` + double(expr) + `"` }
+
 // double writes quotes the way the query syntax does inside quotes.
 func double(s string) string { return strings.ReplaceAll(s, `"`, `""`) }
+
+// quoteMark says whether r could end the quotes that a term is in.
+func quoteMark(r rune) bool {
+	return r == '"' || r == '＂' || r != '’' && r > 0x7f && unicode.In(r, unicode.Pi, unicode.Pf, unicode.Ps, unicode.Pe)
+}
 
 // expression matches the text itself, in POSIX syntax and in Rust's.
 func expression(s string) string {
@@ -128,6 +181,8 @@ func expression(s string) string {
 		switch {
 		case r == ' ':
 			b.WriteString(" +")
+		case quoteMark(r):
+			b.WriteString(".{1,4}") // any character, of up to 4 bytes
 		case strings.ContainsRune(`\.+*?()|[]{}^$`, r):
 			b.WriteString(`\` + string(r))
 		default:
@@ -142,7 +197,7 @@ func expression(s string) string {
 func indexed(s string) bool {
 	any, size := false, 0
 	for _, r := range s {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r) || r == '_' {
+		if letter(r) {
 			any = true
 			if size += utf8.RuneLen(r); size > 60 {
 				return false

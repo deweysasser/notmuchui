@@ -4,10 +4,12 @@ Requires=notmuchui-archive@%i.socket
 
 [Service]
 # Set for each archive with `systemctl edit notmuchui-archive@NAME.service`:
-#   User=, Group=      who owns the index and the mail
+#   User=, Group=      who owns the index and the mail, if not a user named %i
 #   ReadWritePaths=    the index, and the mail if maildir.synchronize_flags is on
 #   Environment=       NOTMUCH_CONFIG=...
 #   ExecStart=         an empty line, then the command with other options
+User=%i
+MemoryMax=2G
 UMask=0007
 StateDirectory=notmuchui/%i
 StateDirectoryMode=0750
