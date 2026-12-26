@@ -171,7 +171,7 @@ func TestMissingFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := check(s.Messages(t.Context(), nil, 0, 50))
-		if len(p.Messages) != 11 || p.Messages[0].ID != "gone2@x" || p.Messages[1].Subject == "" {
+		if len(p.Messages) != 11 || p.Messages[0].ID != "gone2@x" || !p.Messages[0].Gone || p.Messages[1].Gone || p.Messages[1].Subject == "" {
 			t.Errorf("%+v", p)
 		}
 	})

@@ -239,7 +239,7 @@ func (a *Archive) Messages(ctx context.Context, q mail.Query, offset, limit int)
 	for _, id := range ids {
 		m, ok := found[id]
 		if !ok { // its file is gone
-			m = mail.Message{ID: id}
+			m = mail.Message{ID: id, Gone: true}
 		}
 		p.Messages = append(p.Messages, m)
 	}

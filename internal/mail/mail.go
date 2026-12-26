@@ -76,7 +76,9 @@ type Message struct {
 	To      string    `json:"to"`
 	Cc      string    `json:"cc,omitempty"`
 	Subject string    `json:"subject"`
-	Tags    []string  `json:"tags"`
+	// Gone says that the index has the message but its file cannot be read.
+	Gone bool     `json:"gone,omitempty"`
+	Tags []string `json:"tags"`
 	// Folders are relative to the mail root, without cur and new.
 	Folders []string `json:"folders,omitempty"`
 	// Text and Attachments are only set for a single message.

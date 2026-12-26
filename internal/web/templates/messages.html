@@ -14,8 +14,8 @@
 <table class="messages"><thead><tr><th>Date</th><th>From</th><th>Subject</th></tr></thead><tbody>
 {{- range .Messages}}
 <tr><td class="date"><a href="{{messagelink .ID $s}}">{{date .Date}}</a></td>
-<td class="from" title="{{.From}}">{{if .From}}<a href="{{($s.And (from (address .From))).To "messages"}}">{{name .From}}</a>{{end}}</td>
-<td><span class="subject">{{if .Subject}}{{.Subject}}{{end}}</span>{{if not .From}}<span class="muted">The file of this message is gone.</span>{{end}} {{range .Tags}}<a class="tag" href="{{($s.And (tagterm .)).To "messages"}}">{{.}}</a> {{end}}</td></tr>
+<td class="from" title="{{.From}}">{{if address .From}}<a href="{{($s.And (from (address .From))).To "messages"}}">{{name .From}}</a>{{else}}<span class="muted">no sender</span>{{end}}</td>
+<td><span class="subject">{{.Subject}}</span>{{if .Gone}}<span class="muted">The file of this message is gone.</span>{{end}} {{range .Tags}}<a class="tag" href="{{($s.And (tagterm .)).To "messages"}}">{{.}}</a> {{end}}</td></tr>
 {{- end}}</tbody></table>
 {{template "pager" .Pager}}
 {{if .Search.Query}}

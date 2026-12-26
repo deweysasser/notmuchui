@@ -1,0 +1,13 @@
+# One per archive: systemctl enable --now notmuchui-archive@alice.socket
+[Unit]
+Description=notmuchui helper for the archive %i, socket
+
+[Socket]
+ListenStream=/run/notmuchui/%i.sock
+# Only the web server may connect. It decides who sees which archive.
+SocketUser=root
+SocketGroup=notmuchui
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target
