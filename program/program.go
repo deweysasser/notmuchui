@@ -55,6 +55,7 @@ func Main(args []string) int {
 	log := zerolog.New(os.Stderr).Level(level).With().Timestamp().Logger()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	context.AfterFunc(ctx, stop) // a second Ctrl-C ends the program at once
 	c.BindTo(ctx, (*context.Context)(nil))
 	if err := c.Run(log); err != nil {
 		fmt.Fprintln(os.Stderr, "notmuchui:", err)
@@ -108,7 +109,12 @@ func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer a.Close()
+	closed := false
+	defer func() {
+		if !closed {
+			_ = a.Close()
+		}
+	}()
 	listener, err := l.listen()
 	if err != nil {
 		return err
@@ -122,8 +128,21 @@ func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
 		return err
 	}
 	fmt.Printf("Open %s/login?token=%s\nThis address gives access to your mail. Stop with Ctrl-C.\n", address, token)
+	said := make(chan struct{})
+	context.AfterFunc(ctx, func() {
+		fmt.Fprintln(os.Stderr, "\nStopping. This can take some seconds. A change that is under way can be undone later.")
+		close(said)
+	})
 	err = serve(ctx, listener, site)
-	fmt.Fprintln(os.Stderr, "Stopping. A change that is under way ends within seconds, and can be undone later.")
+	closed = true
+	err = errors.Join(err, a.Close())
+	if ctx.Err() != nil {
+		<-said
+		fmt.Fprintln(os.Stderr, "Stopped.")
+		if os.Getenv("SSH_CONNECTION") != "" {
+			fmt.Fprintln(os.Stderr, "If ssh does not end, the browser still uses its tunnel: close the page or press Ctrl-C again.")
+		}
+	}
 	return err
 }
 
