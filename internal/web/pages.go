@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"errors"
 	"html/template"
 	"net/http"
 	netmail "net/mail"
@@ -84,12 +85,12 @@ type search struct{ mail.Query }
 func readSearch(v url.Values) search {
 	var q mail.Query
 	for _, t := range v["q"] {
-		q = append(q, mail.Term{Text: t}.Split()...)
+		q = append(q, mail.Term{Text: t})
 	}
 	for _, t := range v["x"] {
-		q = append(q, mail.Term{Text: t, Not: true}.Split()...)
+		q = append(q, mail.Term{Text: t, Not: true})
 	}
-	return search{q.Clean()}
+	return search{q.Split()}
 }
 
 func (s search) values() url.Values {
@@ -502,6 +503,10 @@ func splitTags(s string) []string {
 
 func (f form) tags() mail.Tags { return mail.Tags{Add: splitTags(f.Add), Remove: splitTags(f.Remove)} }
 
+func (f form) rule() mail.Rule {
+	return mail.Rule{ID: f.ID, Name: f.Name, Query: f.Search.Query, Tags: f.tags(), On: true}
+}
+
 func readForm(v url.Values) form {
 	// Several values when recent tags are picked.
 	tags := func(field string) string { return strings.Join(splitTags(strings.Join(v[field], ",")), ", ") }
@@ -570,6 +575,11 @@ func (r *request) preview() error {
 	if err := d.check(); err != nil {
 		return r.showError("preview", "Check the change", d, err)
 	}
+	if d.Rule {
+		if err := r.duplicate(d.rule()); err != nil {
+			return r.showError("preview", "Check the change", d, err)
+		}
+	}
 	// Before the sample: what arrives in between is then not part of it.
 	if d.Preview, err = r.mail.Preview(r.Context(), d.Search.Query, d.Tags); err != nil {
 		return r.showError("preview", "Check the change", d, err)
@@ -596,8 +606,11 @@ func (r *request) apply() error {
 	}
 	confirmed := r.PostForm.Get("confirmed") != ""
 	if f.Rule {
-		rule := mail.Rule{ID: f.ID, Name: f.Name, Query: f.Search.Query, Tags: f.tags(), On: true}
-		if _, err := r.mail.SaveRule(r.Context(), r.who(), rule, confirmed); err != nil {
+		// The same form sent twice is not a duplicate; the archive sees to that.
+		if err := r.duplicate(f.rule()); err != nil && !errors.Is(err, errSameName) {
+			return err
+		}
+		if _, err := r.mail.SaveRule(r.Context(), r.who(), f.rule(), confirmed); err != nil {
 			return err
 		}
 	}
@@ -670,44 +683,104 @@ func (r *request) rules() error {
 	if err != nil {
 		return err
 	}
-	type row struct {
-		mail.Rule
-		Search search
-	}
-	rows := make([]row, len(rules))
-	for i, u := range rules {
-		rows[i] = row{u, search{u.Query}}
-	}
+	blocks := ruleBlocks(rules)
 	var impact string
 	if i, err := r.mail.Impact(r.Context(), nil); err == nil { // the page is useful without it
-		impact = impactText(i, false)
+		impact = impactText(i, false, false)
 	}
 	return r.show("rules", "Rules", struct {
-		Rules  []row
-		Info   mail.Info
-		Impact string
-	}{rows, info, impact})
+		Rules   []ruleBlock
+		Grouped bool
+		Info    mail.Info
+		Impact  string
+	}{blocks, slices.ContainsFunc(blocks, func(b ruleBlock) bool { return len(b.Rows) > 1 }), info, impact})
+}
+
+// ruleRow is a rule on the page of rules. Number tells when it runs, and
+// Differs which condition sets it apart in its group, or is -1.
+type ruleRow struct {
+	mail.Rule
+	Search          search
+	Number, Differs int
+}
+
+// ruleBlock is one rule, or a group that can be combined.
+type ruleBlock struct{ Rows []ruleRow }
+
+// Same says that the rules do not differ at all.
+func (b ruleBlock) Same() bool {
+	return !slices.ContainsFunc(b.Rows, func(r ruleRow) bool { return !r.Rule.Same(b.Rows[0].Rule) })
+}
+
+// Combine links to the page for that, if it takes so many.
+func (b ruleBlock) Combine() string {
+	if len(b.Rows) > maxCombine {
+		return ""
+	}
+	v := url.Values{}
+	for _, r := range b.Rows {
+		v.Add("id", r.ID)
+	}
+	return "rules/combine?" + v.Encode()
+}
+
+// ruleBlocks puts each group where its first rule is.
+func ruleBlocks(rules []mail.Rule) []ruleBlock {
+	row := func(i, differs int) ruleRow { return ruleRow{rules[i], search{rules[i].Query}, i + 1, differs} }
+	groups, member := map[int]mail.Group{}, map[int]bool{}
+	for _, g := range mail.Groups(rules) {
+		groups[g.Rules[0]] = g
+		for _, i := range g.Rules {
+			member[i] = true
+		}
+	}
+	var out []ruleBlock
+	for i := range rules {
+		var b ruleBlock
+		if g, ok := groups[i]; ok {
+			for j, at := range g.Rules {
+				b.Rows = append(b.Rows, row(at, g.Terms[j]))
+			}
+			if b.Same() {
+				for j := range b.Rows {
+					b.Rows[j].Differs = -1
+				}
+			}
+		} else if !member[i] {
+			b.Rows = []ruleRow{row(i, -1)}
+		} else {
+			continue
+		}
+		out = append(out, b)
+	}
+	return out
 }
 
 // impact is for rules.js, when the selection changes.
 func (r *request) impact() error {
-	ids := r.URL.Query()["id"]
-	i, err := r.mail.Impact(r.Context(), ids)
+	v := r.URL.Query()
+	i, err := r.mail.Impact(r.Context(), v["id"])
 	if err != nil {
 		return err
 	}
 	r.w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, err = r.w.Write([]byte(impactText(i, len(ids) > 0)))
+	_, err = r.w.Write([]byte(impactText(i, len(v["id"]) > 0, v.Get("shown") != "")))
 	return err
 }
 
-func impactText(i mail.Impact, selected bool) string {
+// impactText describes the impact of some rules or of all. Some are those that
+// are selected, or else those that the search box shows.
+func impactText(i mail.Impact, some, shown bool) string {
 	number := functions["number"].(func(int) string)
 	who := "All " + number(i.Rules) + " rules together match "
 	switch {
-	case selected && i.Rules == 1:
+	case some && shown && i.Rules == 1:
+		who = "The rule shown matches "
+	case some && shown:
+		who = "The " + number(i.Rules) + " rules shown together match "
+	case some && i.Rules == 1:
 		who = "The selected rule matches "
-	case selected:
+	case some:
 		who = "The " + number(i.Rules) + " selected rules together match "
 	case i.Rules == 1:
 		who = "The rule matches "
@@ -1029,6 +1102,35 @@ func (r *request) combineRules() error {
 	return r.redirect("rules#rule-" + u.ID)
 }
 
+var errSameName = errors.New("the rule with the same name")
+
+// duplicate gives an error if another rule does the same as u already. Rules
+// that are stored are left alone unless they change.
+func (r *request) duplicate(u mail.Rule) error {
+	rules, err := r.mail.Rules(r.Context())
+	if err != nil {
+		return err
+	}
+	if slices.ContainsFunc(rules, func(old mail.Rule) bool { return old.ID == u.ID && old.Same(u) }) {
+		return nil
+	}
+	for _, old := range rules {
+		if old.ID == u.ID || !old.Same(u) {
+			continue
+		}
+		off := ""
+		if !old.On {
+			off = " It is off; you can turn it on."
+		}
+		err := mail.Conflict("The rule “%s” does the same already.%s", old.Name, off)
+		if u.ID == "" && old.Name == u.Name {
+			return errors.Join(err, errSameName)
+		}
+		return err
+	}
+	return nil
+}
+
 // dropTerm takes one condition out of a rule.
 func (r *request) dropTerm() error {
 	u, err := r.rule(r.PostFormValue("id"))
@@ -1043,6 +1145,9 @@ func (r *request) dropTerm() error {
 		return mail.Invalid("A rule needs a condition. Delete the rule instead.")
 	}
 	u.Query = search{u.Query}.Without(i).Query
+	if err := r.duplicate(u); err != nil {
+		return err
+	}
 	info, err := r.mail.Info(r.Context())
 	if err != nil {
 		return err

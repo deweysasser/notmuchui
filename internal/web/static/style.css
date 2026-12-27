@@ -95,18 +95,28 @@ legend { padding: 0; margin-bottom: .3rem; }
 .rules > li { scroll-margin-top: 4.5rem; }
 .rules h2 { margin: 0; }
 .rules h2 input { margin: 0 .3rem 0 0; vertical-align: -.1rem; }
+.find { margin: .4rem 0; }
+.find input { width: 100%; max-width: 30rem; }
 .impact { margin: .4rem 0 0; font-weight: 600; }
 .selected { position: sticky; top: 0; z-index: 1; background: var(--paper); padding: .6rem 0; }
 .off .terms li, .off .effect { opacity: .6; }
 .compact > li { padding: .45rem 0; }
 .rule { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; font-size: .92rem; }
+.number { min-width: 1.2rem; text-align: right; color: var(--soft); font-size: .85rem; font-variant-numeric: tabular-nums; }
+.group > .rules { margin: .3rem 0 0; }
+.compact > .group { margin: .5rem 0; padding: .4rem .6rem 0; border: 1px solid var(--line); border-left: 3px solid var(--main); border-radius: 6px; }
+.together { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem .8rem; font-size: .92rem; font-weight: 600; }
+.together label { display: flex; align-items: center; gap: .5rem; }
+.together input { margin: 0; }
+.together .button { font-size: .8rem; line-height: 1.3; padding: .1rem .5rem; font-weight: 400; }
+.terms .differs { box-shadow: inset 0 0 0 1px var(--main); }
 .rule h2 { font-size: 1rem; margin-right: .3rem; overflow-wrap: anywhere; }
 .rule .terms { display: contents; }
 .rule .terms li { padding-top: 0; padding-bottom: 0; }
 .rule .effect .tag { font-size: .85rem; padding: 0 .45rem; }
 .actions .count { margin-left: auto; font-size: .9rem; white-space: nowrap; }
 .compact .error { margin: .3rem 0; padding: .3rem .6rem; }
-.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin: .25rem 0 0 1.55rem; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin: .25rem 0 0 3.25rem; }
 .actions form { margin: 0; display: flex; gap: .3rem; }
 .actions button, .actions .button { font-size: .8rem; line-height: 1.3; padding: .1rem .5rem; }
 .pick { position: fixed; inset: auto 0 0; display: flex; justify-content: center; gap: .6rem; padding: .8rem; background: var(--paper); border-top: 1px solid var(--line); }

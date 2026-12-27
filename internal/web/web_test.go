@@ -14,6 +14,8 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -702,6 +704,9 @@ func TestSeveralRules(t *testing.T) {
 		if body = must("impact", 200)(s.get(c, "/a/a/rules/impact?id="+one)); body != "The selected rule matches 1 message. Tagging existing mail would change 1." {
 			t.Error(body)
 		}
+		if body = must("impact", 200)(s.get(c, "/a/a/rules/impact?shown=1&id="+one+"&id="+two)); !strings.HasPrefix(body, "The 2 rules shown together match 2 messages.") {
+			t.Error(body)
+		}
 
 		must("none", 422)(s.get(c, "/a/a/rules/tag"))
 		must("none", 422)(s.post(c, "/a/a/rules/turn", nil))
@@ -862,6 +867,17 @@ func TestCombineRules(t *testing.T) {
 		off := save("off", []string{"x", "y"}, false, "subject:4471")
 		p1, p2 := save("p1", []string{"purge"}, true, "subject:4470"), save("p2", []string{"purge"}, true, "subject:4471")
 
+		_, page := s.get(c, "/a/a/rules")
+		for _, x := range []string{"2 rules that differ in one condition", `href="rules/combine?id=` + one + `&amp;id=` + two + `"`, `href="rules/combine?id=` + p1 + `&amp;id=` + p2 + `"`,
+			`<li class=" differs deletable"><code>subject:4470</code>`, "the order of their numbers"} {
+			if !strings.Contains(page, x) {
+				t.Errorf("no %s in\n%s", x, page)
+			}
+		}
+		if at := regexp.MustCompile(`<li id="rule-([^"]+)"`).FindAllStringSubmatch(page, -1); len(at) != 6 || at[0][1] != one || at[1][1] != two || at[2][1] != mid {
+			t.Error("not in groups", at)
+		}
+
 		get(422, "2 to 30", one)
 		get(422, "same tags", one, mid)
 		get(422, "some are off", one, off)
@@ -889,6 +905,65 @@ func TestCombineRules(t *testing.T) {
 		v.Set("name", "Mine")
 		if status, _ := s.post(c, "/a/a/rules/combine", v); status != 200 || !slices.Equal(names(), []string{"Orders", "between", "off", "Mine"}) {
 			t.Error(status, names())
+		}
+	})
+}
+
+func TestDuplicateRules(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h, state := testmail.New(t, program).Shop(), t.TempDir()
+		// As an older version left them.
+		old := `[{"id":"1","name":"one","query":[{"text":"from:bob"},{"text":"-tag:x"}],"tags":{"add":["x"]},"on":true},
+			{"id":"2","name":"two","query":[{"text":"tag:x","not":true},{"text":"from:bob"}],"tags":{"add":["x"]},"on":true},
+			{"id":"3","name":"three","query":[{"text":"from:bob"},{"text":"subject:lunch"}],"tags":{"add":["z"]},"on":false},
+			{"id":"4","name":"four","query":[{"text":"from:bob"}],"tags":{"add":["z"]},"on":true}]`
+		if err := os.WriteFile(filepath.Join(state, "rules.json"), []byte(old), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		a := check(archive.Open(t.Context(), archive.Config{Program: program, NotmuchConfig: h.Config, StateDir: state, NewTag: "new"}, zerolog.Nop()))
+		defer a.Close()
+		s := newSite(t, a, none{t: t})
+		c := s.signedIn("al", "a")
+		has := func(what string, want int, texts ...string) func(int, string) {
+			return func(status int, body string) {
+				t.Helper()
+				if status != want {
+					t.Errorf("%s: %d, not %d\n%s", what, status, want, body)
+				}
+				for _, x := range texts {
+					if !strings.Contains(body, x) {
+						t.Errorf("%s: no %s in\n%s", what, x, body)
+					}
+				}
+			}
+		}
+		if q := check(a.Rules(t.Context()))[0].Query; !slices.Equal(q, mail.Query{{Text: "from:bob"}, {Text: "tag:x", Not: true}}) {
+			t.Error(q)
+		}
+		has("edit an old rule", 200, `name="x" value="tag:x"`)(s.get(c, "/a/a/rules/edit?id=1"))
+		has("grouped", 200, "2 rules that do the same")(s.get(c, "/a/a/rules"))
+
+		same := "The rule “three” does the same already. It is off"
+		has("new, in another order", 409, same)(s.get(c, "/a/a/preview?rule=1&q=subject:lunch&q=from:bob&add=z"))
+		form := url.Values{"rule": {"1"}, "q": {"subject:lunch", "from:bob"}, "add": {"z"}, "name": {"new"}}
+		has("the same", 409, same)(s.post(c, "/a/a/apply", form))
+		has("other tags", 200)(s.get(c, "/a/a/preview?rule=1&q=subject:lunch&q=from:bob&add=z2"))
+		has("only tag mail", 200)(s.get(c, "/a/a/preview?now=1&q=subject:lunch&q=from:bob&add=z"))
+		has("an edit", 409, same)(s.get(c, "/a/a/preview?rule=1&rid=4&name=four&q=subject:lunch&q=from:bob&add=z"))
+		has("no change", 200)(s.get(c, "/a/a/preview?rule=1&rid=1&name=other&q=from:bob&x=tag:x&add=x"))
+		has("less", 409, "“four”")(s.post(c, "/a/a/rules/term", url.Values{"id": {"3"}, "term": {"subject:lunch"}}))
+		form.Set("add", "z3")
+		has("saved", 200)(s.post(c, "/a/a/apply", form))
+		has("sent twice", 200)(s.post(c, "/a/a/apply", form))
+		if n := len(check(a.Rules(t.Context()))); n != 5 {
+			t.Errorf("%d rules, not 5", n)
+		}
+
+		_, body := s.get(c, "/a/a/rules/combine?id=1&id=2")
+		has("combined", 200)(s.post(c, "/a/a/rules/combine", hidden(strings.Replace(body, `action="combine"`, `action="apply"`, 1))))
+		rules := check(a.Rules(t.Context()))
+		if len(rules) != 4 || rules[0].Name != "one" || len(rules[0].Query) != 2 {
+			t.Error(rules)
 		}
 	})
 }
