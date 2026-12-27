@@ -3,7 +3,7 @@
 <form class="search change" action="../preview">
 <input type="hidden" name="rid" value="{{.ID}}"><input type="hidden" name="rule" value="1">
 <label>Name<input name="name" value="{{.Name}}" maxlength="200" required></label>
-{{template "edit-conditions" .Search}}
+{{template "edit-conditions" (editable .Search "")}}
 <div class="pair"><label>Add tags<input name="add" value="{{join .Tags.Add}}" autocapitalize="none"></label>
 <label>Remove tags<input name="remove" value="{{join .Tags.Remove}}" autocapitalize="none"></label></div>
 <div class="row"><button>Check the rule</button> <a href="../rules">Cancel</a></div>

@@ -15,6 +15,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -412,6 +414,31 @@ func TestJourney(t *testing.T) {
 
 		status, body = s.get(c, "/a/a/messages?q=from:shop.example&pick=your+order")
 		has("pick", status, body, "6 messages", `value="subject:&#34;your order&#34;"`)
+		status, body = s.get(c, "/a/a/messages?q=from:shop.example")
+		has("sender's address first", status, body, `href="messages?q=from%3Ashop.example&amp;q=from%3A%22news%40shop.example%22">The Shop</a>`)
+		status, body = s.get(c, "/a/a/messages?q=from:%22news@shop.example%22")
+		has("then the name", status, body, `href="messages?q=from%3A%22news%40shop.example%22&amp;q=from%3A%22The&#43;Shop%22">The Shop</a>`)
+		status, body = s.get(c, "/a/a/messages?q=from:%22news@shop.example%22&q=from:%22The+Shop%22")
+		has("address and name", status, body, "7 messages")
+		status, body = s.get(c, "/a/a/messages?q=tag:unread&q=from:shop.example&x=subject:4470&at=0")
+		has("delete a condition", status, body,
+			`href="messages?q=from%3Ashop.example&amp;x=subject%3A4470" title="Delete" aria-label="Delete tag:unread"`,
+			`href="messages?q=tag%3Aunread&amp;x=subject%3A4470" title="Delete"`,
+			`href="messages?q=tag%3Aunread&amp;q=from%3Ashop.example" title="Delete" aria-label="Delete not subject:4470"`)
+		has("switch a condition", status, body,
+			`<a class="toggle" href="messages?q=from%3Ashop.example&amp;x=tag%3Aunread&amp;x=subject%3A4470" title="Leave this out">match</a>`,
+			`<a class="toggle" href="messages?q=tag%3Aunread&amp;q=from%3Ashop.example&amp;q=subject%3A4470" title="Match this">not</a>`)
+		status, body = s.get(c, "/a/a/messages?q=from:shop.example+-subject:4470")
+		has("typed together", status, body, "6 messages", `name="q" value="from:shop.example"`, `name="x" value="subject:4470"`)
+		status, body = s.get(c, "/a/a/messages?q=tag:unread")
+		has("delete the only condition", status, body, `href="messages?q=" title="Delete"`)
+		if n := strings.Count(body, `title="Delete"`); n != 1 {
+			t.Errorf("%d conditions can be deleted, not 1", n)
+		}
+		status, body = s.get(c, "/a/a/senders?q=tag:unread&x=from:eve&find=bob&by=domain&at=0")
+		has("delete a condition of senders", status, body,
+			`href="senders?by=domain&amp;find=bob&amp;x=from%3Aeve" title="Delete" aria-label="Delete tag:unread"`,
+			`href="senders?by=domain&amp;find=bob&amp;q=tag%3Aunread" title="Delete" aria-label="Delete not from:eve"`)
 		status, body = s.get(c, "/a/a/messages?q=from:shop.example&leave=our+ord&part=1")
 		has("leave out", status, body, "1 message<", `name="x"`)
 		status, body = s.get(c, "/a/a/messages?q=from:example&x=subject:nosuchword")
@@ -448,6 +475,10 @@ func TestJourney(t *testing.T) {
 			time.Sleep(20 * time.Millisecond)
 		}
 		has("done", status, body, "Tagged 5 messages", "Undo")
+		status, body = s.get(c, "/a/a/messages?q=from:shop.example")
+		has("recent tags", status, body, `name="add" value="receipts"`, `name="add" value="a b"`, `name="remove" value="unread"`)
+		status, body = s.get(c, "/a/a/preview?q=from:shop.example&now=1&add=+typed,receipts&add=receipts&add=a+b&remove=&remove=unread")
+		has("picked tags", status, body, `name="add" value="typed, receipts, a b"`, `name="remove" value="unread"`)
 		status, body = s.get(c, "/a/a/rules")
 		has("rules", status, body, "Shop", "5 messages match", "rules.batch")
 		status, _ = s.post(c, "/a/a/undo", url.Values{"id": {changes[0].ID}})
@@ -585,4 +616,93 @@ func check[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+func TestRecentTags(t *testing.T) {
+	var changes []mail.Change
+	for i := range 20 {
+		changes = append(changes, mail.Change{Tags: mail.Tags{Add: []string{"same", strconv.Itoa(i)}}})
+	}
+	changes[3].Tags.Remove = []string{"inbox"}
+	got := recentTags(changes)
+	if want := []string{"same", "0", "1", "2", "3", "4", "5", "6"}; !slices.Equal(got.Add, want) {
+		t.Error(got.Add)
+	}
+	if !slices.Equal(got.Remove, []string{"inbox"}) {
+		t.Error(got.Remove)
+	}
+}
+
+func TestSenderTerm(t *testing.T) {
+	const shop = `"The Shop" <news@shop.example>`
+	for _, c := range []struct {
+		have mail.Term
+		from string
+		want string
+	}{
+		{mail.Term{Text: "tag:x"}, shop, `from:"news@shop.example"`},
+		{mail.Term{Text: "from:shop.example"}, shop, `from:"news@shop.example"`},
+		{mail.Term{Text: `from:"news@shop.example"`, Not: true}, shop, `from:"news@shop.example"`},
+		{mail.Term{Text: `from:"news@shop.example"`}, shop, `from:"The Shop"`},
+		{mail.Term{Text: "from:News@Shop.example"}, shop, `from:"The Shop"`}, // as typed
+		{mail.Term{Text: `from:"news@shop.example"`}, "news@shop.example", `from:"news@shop.example"`},
+	} {
+		if got := (search{mail.Query{c.have}}).Sender(c.from); got.Text != c.want || got.Not {
+			t.Errorf("%v, %s: %v, not %s", c.have, c.from, got, c.want)
+		}
+	}
+}
+
+// people is an archive with nobody in it, which knows the last search.
+type people struct {
+	mail.Service
+	asked *mail.Query
+}
+
+func (p people) Senders(_ context.Context, q mail.Query) (mail.Senders, error) {
+	*p.asked = q
+	if len(q) > 0 && q[0].Text == "bad" {
+		return mail.Senders{}, mail.Invalid("bad search")
+	}
+	return mail.Senders{}, nil
+}
+
+func TestLastSenders(t *testing.T) {
+	var asked mail.Query
+	s := newSite(t, people{asked: &asked}, people{asked: &asked})
+	c := s.signedIn("both", "a", "b")
+	shows := func(what, page string, want mail.Query, texts ...string) {
+		t.Helper()
+		_, body := s.get(c, page)
+		if !slices.Equal(asked, want) {
+			t.Errorf("%s: asked for %v, not %v", what, asked, want)
+		}
+		for _, x := range texts {
+			if !strings.Contains(body, x) {
+				t.Errorf("%s: no %s", what, x)
+			}
+		}
+	}
+	inbox, bob := mail.Term{Text: "tag:inbox"}, mail.Term{Text: "from:bob", Not: true}
+	shows("nothing yet", "/a/a/senders", nil)
+	shows("search", "/a/a/senders?q=tag:inbox&x=from:bob&find=sm%26ith&by=domain&at=100", mail.Query{inbox, bob})
+	shows("again", "/a/a/senders", mail.Query{inbox, bob}, `value="sm&amp;ith"`, `value="domain" selected`)
+	shows("other archive", "/a/b/senders", nil)
+	shows("a bad search", "/a/a/senders?q=bad", mail.Query{{Text: "bad"}})
+	shows("is not kept", "/a/a/senders", mail.Query{inbox, bob})
+	shows("a tag", "/a/a/senders?q=tag:x", mail.Query{{Text: "tag:x"}}, `name="find" value=""`)
+	shows("replaces everything", "/a/a/senders", mail.Query{{Text: "tag:x"}}, `name="find" value=""`, `value="count" selected`)
+	shows("cleared", "/a/a/senders?q=&find=&by=count", nil)
+	shows("stays clear", "/a/a/senders", nil)
+	shows("too long", "/a/a/senders?q="+strings.Repeat("y", 4000), mail.Query{{Text: strings.Repeat("y", 4000)}})
+	shows("is not kept either", "/a/a/senders", nil)
+
+	shows("before signing out", "/a/a/senders?q=tag:x", mail.Query{{Text: "tag:x"}})
+	s.post(c, "/logout", nil)
+	u := check(url.Parse(s.URL + "/a/a/senders"))
+	for _, k := range c.Jar.Cookies(u) {
+		if k.Name == sendersCookie {
+			t.Error("the search is left after signing out")
+		}
+	}
 }

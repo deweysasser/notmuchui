@@ -44,9 +44,13 @@ button, .button { display: inline-block; background: var(--main); border-color: 
 .search p { margin: 0; }
 .conditions { display: grid; gap: .4rem; }
 .condition { display: flex; align-items: center; gap: .6rem; }
-.condition span { width: 3.2rem; text-align: right; color: var(--soft); font-size: .9rem; }
+.condition .delete { width: 2rem; line-height: 2rem; text-align: center; font-size: 1.2rem; text-decoration: none; border-radius: 6px; color: var(--soft); }
+.condition .delete:hover { background: var(--bad-tint); color: var(--bad); }
+.deletable .condition:last-child { padding-right: 2.6rem; } /* in line with those that have a link */
+.condition .toggle { width: 3.6rem; padding: .2rem .4rem; border: 0; border-radius: 6px; background: none; text-align: right; text-decoration: underline dotted; color: var(--soft); font-size: .9rem; }
+.condition .toggle:hover { background: var(--tint); }
 .condition input { flex: 1; font-family: ui-monospace, monospace; font-size: .92rem; }
-.condition.not span { color: var(--bad); }
+.condition.not .toggle { color: var(--bad); }
 .terms { list-style: none; padding: 0; margin: .5rem 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 .terms li { background: var(--tint); border-radius: 6px; padding: .15rem .6rem; }
 .terms .not { background: var(--bad-tint); }
@@ -66,6 +70,10 @@ th, td { padding: .4rem .9rem .4rem 0; border-bottom: 1px solid var(--line); ver
 form.change[id] { border-top: 2px solid var(--main); padding-top: .2rem; }
 .pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: .8rem; }
 .pair label, .search > label, .indent { display: grid; gap: .2rem; }
+.recent { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .5rem; }
+.pair .recent label { display: flex; align-items: center; gap: .4rem; background: var(--tint); border-radius: 6px; padding: .15rem .6rem; font-size: .9rem; cursor: pointer; overflow-wrap: anywhere; }
+.pair .recent label:has(:checked) { box-shadow: inset 0 0 0 1px var(--main); }
+.recent input { margin: 0; flex: none; }
 fieldset { border: 0; padding: 0; margin: 1rem 0; display: grid; gap: .4rem; }
 legend { padding: 0; margin-bottom: .3rem; }
 .check { display: flex; gap: .5rem; align-items: center; }

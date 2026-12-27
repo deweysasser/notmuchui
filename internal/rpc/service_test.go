@@ -877,3 +877,33 @@ func TestHostileValuesStayInTheirCondition(t *testing.T) {
 		}
 	})
 }
+
+// Taking a condition apart must not change what it matches.
+func TestSplitKeepsMeaning(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		a := open(t, h)
+		defer a.Close()
+		h.Run("tag", "+t", "from:bob or id:shop1@x")
+		h.Run("tag", "+u", "id:shop1@x or id:bob2@x")
+		for _, text := range []string{
+			"from:shop.example subject:4470", "from:shop.example -subject:4470", "-subject:4470 from:shop.example", "from:shop.example not subject:4470",
+			"from:shop.example and not subject:4470 and tag:unread", "not from:shop.example", "not (from:bob or subject:4470)", "not (tag:t tag:u)",
+			"tag:t tag:u", "tag:t and tag:u", "tag:t (subject:lunch or from:shop.example)", "(tag:t (subject:lunch or from:shop.example) -from:eve)",
+			"not tag:t tag:u", "tag:unread and not tag:t tag:u", "path:one/** path:two/**", "path:one/** and path:two/**", "id:shop0@x id:shop1@x",
+			"date:2000.. from:bob", "order bob", "from:bob from:shop.example", "subject:order subject:shipped", "from:/sho/ subject:/447[01]/ tag:t",
+			`subject:"your order" -"has shipped"`, "tag:t and (tag:u) and -tag:x", "+order winter", "tag:t or tag:u", "tag:t and tag:u or subject:winter", "is:t tag:u",
+			"folder:one folder:two", "tag:t NOT tag:u", "tag:unread -tag:t -tag:u", "tag:unread -tag:t from:shop.example tag:u", "tag:t AND from:bob",
+		} {
+			ids := func(q mail.Query) []string {
+				l := strings.Fields(h.Run("search", "--output=messages", "--exclude=false", "--query=sexp", "--", check(q.Expr())))
+				slices.Sort(l)
+				return l
+			}
+			parts := mail.Term{Text: text}.Split()
+			if was, now := ids(terms(text)), ids(parts); !slices.Equal(was, now) {
+				t.Errorf("%s\nmatches %q\n%v\nmatches %q", text, was, parts, now)
+			}
+		}
+	})
+}

@@ -1,7 +1,7 @@
 {{define "main"}}{{with .Data}}
 <h1>Senders</h1>
 <form class="search">
-{{template "edit-conditions" .Search}}
+{{template "edit-conditions" (editable .Search "senders" "find" .Find "by" .By)}}
 <div class="row"><input name="find" value="{{.Find}}" aria-label="Name or address contains" placeholder="name or address contains" autocapitalize="none">
 <select name="by" aria-label="Order"><option value="count"{{if eq .By "count"}} selected{{end}}>most mail first</option><option value="address"{{if eq .By "address"}} selected{{end}}>by address</option><option value="domain"{{if eq .By "domain"}} selected{{end}}>by domain</option></select>
 <button>Search</button></div>

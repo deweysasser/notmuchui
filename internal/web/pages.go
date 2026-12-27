@@ -61,6 +61,7 @@ var functions = template.FuncMap{
 		return "message?" + v.Encode()
 	},
 	"minus":    func(a, b int) int { return a - b },
+	"editable": func(s search, page string, keep ...string) editable { return editable{s, page, keep} },
 	"rulelink": func(r mail.Rule, now bool) string { return "preview?" + ruleValues(r, now).Encode() },
 }
 
@@ -83,10 +84,10 @@ type search struct{ mail.Query }
 func readSearch(v url.Values) search {
 	var q mail.Query
 	for _, t := range v["q"] {
-		q = append(q, mail.Term{Text: t})
+		q = append(q, mail.Term{Text: t}.Split()...)
 	}
 	for _, t := range v["x"] {
-		q = append(q, mail.Term{Text: t, Not: true})
+		q = append(q, mail.Term{Text: t, Not: true}.Split()...)
 	}
 	return search{q.Clean()}
 }
@@ -115,6 +116,56 @@ func (s search) And(t mail.Term) search { return search{s.With(t)} }
 func (s search) AndNot(t mail.Term) search {
 	t.Not = true
 	return search{s.With(t)}
+}
+
+// Sender returns the term to add for a From header: the address or, when the
+// search has that already, the name.
+func (s search) Sender(from string) mail.Term {
+	name, addr := address(from)
+	term := mail.Term{Text: mail.Phrase("from", addr)}
+	if name != "" && slices.ContainsFunc(s.Query, func(t mail.Term) bool {
+		typed, ok := strings.CutPrefix(t.Text, "from:")
+		return !t.Not && (t == term || ok && strings.EqualFold(strings.Trim(typed, `"`), addr))
+	}) {
+		term.Text = mail.Phrase("from", name)
+	}
+	return term
+}
+
+// Without returns the search with one term less.
+func (s search) Without(i int) search {
+	return search{slices.Delete(slices.Clone(s.Query), i, i+1)}
+}
+
+// editable is a search in a form. If Page is set, each term has a link to that
+// page without the term. Keep has names and values of other fields for the link.
+type editable struct {
+	search
+	Page string
+	Keep []string
+}
+
+// Delete links to the page without term i.
+func (e editable) Delete(i int) string { return e.link(e.Without(i)) }
+
+// Toggle links to the page with term i the other way: met, or left out.
+func (e editable) Toggle(i int) string {
+	q := slices.Clone(e.Query)
+	q[i].Not = !q[i].Not
+	return e.link(search{q.Clean()})
+}
+
+func (e editable) link(s search) string {
+	v := s.values()
+	for f := range slices.Chunk(e.Keep, 2) {
+		if f[1] != "" {
+			v.Set(f[0], f[1])
+		}
+	}
+	if len(v) == 0 {
+		v.Set("q", "") // without any, the page of senders shows the last search
+	}
+	return e.Page + "?" + v.Encode()
 }
 
 // pick returns the terms at these positions.
@@ -198,6 +249,11 @@ func (r *request) offset() int {
 }
 
 func (r *request) senders() error {
+	if r.URL.RawQuery == "" { // from the menu: go on where the user was
+		if last := r.lastSenders(); last != "" {
+			return r.redirect("senders?" + last)
+		}
+	}
 	d := struct {
 		Search   search
 		Find     string
@@ -242,6 +298,14 @@ func (r *request) senders() error {
 		return "senders?" + v.Encode()
 	}, at, sendersPage, len(d.Senders))
 	d.Senders = d.Senders[at:min(at+sendersPage, len(d.Senders))]
+	v := d.Search.values()
+	if d.Find != "" {
+		v.Set("find", d.Find)
+	}
+	if d.By != "count" {
+		v.Set("by", d.By)
+	}
+	r.keepSenders(v.Encode())
 	return r.show("senders", "Senders", d)
 }
 
@@ -254,6 +318,7 @@ func (r *request) messages() error {
 		At       int
 		Pager    pager
 		Info     mail.Info
+		Recent   mail.Tags
 	}{Search: readSearch(r.URL.Query()), At: r.offset()}
 	for field, name := range map[string]string{"pick": "q", "leave": "x"} {
 		if text := strings.TrimSpace(r.FormValue(field)); text != "" { // from pick.js
@@ -288,7 +353,31 @@ func (r *request) messages() error {
 		}
 	}
 	d.Pager = newPager(at, d.At, messagesPage, p.Total)
+	changes, err := r.mail.Changes(r.Context())
+	if err != nil {
+		return err
+	}
+	d.Recent = recentTags(changes)
 	return r.show("messages", "Messages", d)
+}
+
+// recentTags finds the tags that were last added and last removed. The changes
+// come newest first.
+func recentTags(changes []mail.Change) mail.Tags {
+	const most = 8
+	var out mail.Tags
+	collect := func(to *[]string, tags []string) {
+		for _, t := range tags {
+			if len(*to) < most && !slices.Contains(*to, t) {
+				*to = append(*to, t)
+			}
+		}
+	}
+	for _, c := range changes {
+		collect(&out.Add, c.Tags.Add)
+		collect(&out.Remove, c.Tags.Remove)
+	}
+	return out
 }
 
 // trait is something about a message that others may share.
@@ -395,7 +484,9 @@ func splitTags(s string) []string {
 func (f form) tags() mail.Tags { return mail.Tags{Add: splitTags(f.Add), Remove: splitTags(f.Remove)} }
 
 func readForm(v url.Values) form {
-	return form{Search: readSearch(v), Add: v.Get("add"), Remove: v.Get("remove"), Now: v.Get("now") != "",
+	// Several values when recent tags are picked.
+	tags := func(field string) string { return strings.Join(splitTags(strings.Join(v[field], ",")), ", ") }
+	return form{Search: readSearch(v), Add: tags("add"), Remove: tags("remove"), Now: v.Get("now") != "",
 		Rule: v.Get("rule") != "", ID: v.Get("rid"), Name: strings.TrimSpace(v.Get("name"))}
 }
 
