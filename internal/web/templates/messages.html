@@ -1,10 +1,10 @@
 {{define "main"}}{{with .Data}}
 <h1>Messages</h1>
 <form class="search">
-{{template "edit-conditions" .Search}}
+{{template "edit-conditions" (editable .Search "messages")}}
 <div class="row"><button>Search</button>{{if .Search.Query}}<a href="{{.Search.To "senders"}}">Senders of these</a>{{end}}</div>
 <details class="hint"><summary>How to narrow this down</summary>
-<p>Select words in a subject below to match every subject with those words. Click a tag to match it, or open a message to see what else it can be matched by.</p>
+<p>Highlight words in a subject below to match every subject with those words. Hold Ctrl while you do to leave them out instead, or to copy them. Click a tag to match it, or open a message to see what else it can be matched by.</p>
 <p>You can type any notmuch search: <code>subject:"your order"</code>, <code>from:shop.example</code>, <code>date:2024..2025</code>, <code>attachment:pdf</code>, <code>path:work/**</code>.
 {{- range $f, $h := .Info.Headers}} <code>{{$f}}:</code> searches the {{$h}} header.{{end}} Words match whole, not in part.</p></details>
 </form>
@@ -16,7 +16,7 @@
 <table class="messages"><thead><tr><th>Date</th><th>From</th><th>Subject</th></tr></thead><tbody>
 {{- range .Messages}}
 <tr><td class="date"><a href="{{messagelink .ID $s $.Data.At}}">{{date .Date}}</a></td>
-<td class="from" title="{{.From}}">{{if address .From}}<a href="{{($s.And (from (address .From))).To "messages"}}">{{name .From}}</a>{{else}}<span class="muted">no sender</span>{{end}}</td>
+<td class="from" title="{{.From}}">{{if address .From}}<a href="{{($s.And ($s.Sender .From)).To "messages"}}">{{name .From}}</a>{{else}}<span class="muted">no sender</span>{{end}}</td>
 <td><span class="subject">{{.Subject}}</span>{{if .Gone}}<span class="muted">The file of this message is gone.</span>{{end}} {{range .Tags}}<a class="tag" href="{{($s.And (tagterm .)).To "messages"}}">{{.}}</a> {{end}}</td></tr>
 {{- end}}</tbody></table>
 {{template "pager" .Pager}}
@@ -33,8 +33,10 @@
 {{end}}{{end}}
 
 {{define "tag-fields"}}
-<div class="pair"><label>Add tags<input name="add" autocapitalize="none" spellcheck="false" placeholder="receipts, shop"></label>
-<label>Remove tags<input name="remove" autocapitalize="none" spellcheck="false" placeholder="inbox"></label></div>
+<div class="pair"><div><label>Add tags<input name="add" autocapitalize="none" spellcheck="false" placeholder="receipts, shop"></label>
+{{- if .Recent.Add}}<div class="recent" role="group" aria-label="Recently added tags">{{range .Recent.Add}}<label><input type="checkbox" name="add" value="{{.}}">{{.}}</label>{{end}}</div>{{end}}</div>
+<div><label>Remove tags<input name="remove" autocapitalize="none" spellcheck="false" placeholder="inbox"></label>
+{{- if .Recent.Remove}}<div class="recent" role="group" aria-label="Recently removed tags">{{range .Recent.Remove}}<label><input type="checkbox" name="remove" value="{{.}}">{{.}}</label>{{end}}</div>{{end}}</div></div>
 <fieldset><legend>Apply to</legend>
 <label class="check"><input type="checkbox" name="now" value="1" checked> these messages, now</label>
 <label class="check"><input type="checkbox" name="rule" value="1"> new mail that matches, as a rule</label>

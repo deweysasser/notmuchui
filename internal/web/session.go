@@ -118,7 +118,40 @@ func (s *Site) cookie(r *http.Request, name string) string {
 	return c.Value
 }
 
-const sessionCookie, loginCookie = "notmuchui", "notmuchui-login"
+const sessionCookie, loginCookie, sendersCookie = "notmuchui", "notmuchui-login", "notmuchui-senders"
+
+// setSenders keeps the last search for senders in an archive until the browser
+// is closed. A search can be private, so it is only sent to that page. Its path
+// rules out the __Host- prefix.
+func (s *Site) setSenders(w http.ResponseWriter, a Archive, search string) {
+	age := 0
+	if search == "" || len(search) > 3500 { // browsers refuse more than 4096 bytes in all
+		search, age = "", -1
+	}
+	http.SetCookie(w, &http.Cookie{Name: sendersCookie, Value: search, Path: "/a/" + url.PathEscape(a.Name) + "/senders", MaxAge: age,
+		Secure: s.secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+}
+
+func (r *request) keepSenders(search string) { r.site.setSenders(r.w, r.archive, search) }
+
+// lastSenders returns that search, or "". It takes only what the page knows.
+func (r *request) lastSenders() string {
+	c, err := r.Cookie(sendersCookie)
+	if err != nil {
+		return ""
+	}
+	in, err := url.ParseQuery(c.Value)
+	if err != nil {
+		return ""
+	}
+	out := readSearch(in).values()
+	for _, k := range []string{"find", "by"} {
+		if v := in.Get(k); v != "" {
+			out.Set(k, v)
+		}
+	}
+	return out.Encode()
+}
 
 func (s *Site) user(r *http.Request) (User, bool) { return s.sessions.get(s.cookie(r, sessionCookie)) }
 
@@ -138,6 +171,11 @@ func (s *Site) signIn(w http.ResponseWriter, r *http.Request, u User, next strin
 }
 
 func (s *Site) logout(w http.ResponseWriter, r *http.Request) {
+	if u, ok := s.user(r); ok {
+		for _, a := range s.archives(u) {
+			s.setSenders(w, a, "")
+		}
+	}
 	s.sessions.drop(s.cookie(r, sessionCookie))
 	s.setCookie(w, sessionCookie, "", 0)
 	http.Redirect(w, r, "/signed-out", http.StatusSeeOther)

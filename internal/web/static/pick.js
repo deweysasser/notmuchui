@@ -1,4 +1,6 @@
-// Selecting words in a subject offers them as a condition.
+// Selecting words in a subject makes them a condition. With a mouse that is at
+// once, in the list of messages. With Ctrl held, by touch and by keyboard, and
+// on other pages, a bar offers it.
 "use strict";
 (() => {
   const bar = document.createElement("div");
@@ -68,5 +70,19 @@
     not.textContent = "Leave out";
     only.href = link("pick", p);
     not.href = link("leave", p);
+  });
+
+  // After a moment, as a double click can become a triple one.
+  let soon;
+  document.addEventListener("pointerdown", () => clearTimeout(soon));
+  document.addEventListener("pointerup", (e) => {
+    clearTimeout(soon);
+    if (e.pointerType !== "mouse" || e.button !== 0 || e.ctrlKey || e.metaKey || bar.contains(e.target)) return;
+    soon = setTimeout(() => {
+      const p = picked(), s = getSelection();
+      if (!p) return;
+      const inList = [s.anchorNode, s.focusNode].some((n) => (n.nodeType === 1 ? n : n.parentElement).closest(".messages .subject"));
+      if (inList) location.assign(link("pick", p));
+    }, 350);
   });
 })();

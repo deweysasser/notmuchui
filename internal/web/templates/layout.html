@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/static/style.css">
 <link rel="icon" href="/static/icon.svg">
 <script src="/static/pick.js" defer></script>
+<script src="/static/conditions.js" defer></script>
 </head>
 <body>
 <header>
@@ -41,15 +42,18 @@
 {{- end}}
 
 {{define "edit-conditions"}}{{/* a query, for changing */}}
-<div class="conditions">
+<div class="conditions{{if .Page}} deletable{{end}}">
 {{- $s := .}}
-{{- range $i, $t := .Query}}
-<label class="condition{{if .Not}} not{{end}}"><span>{{if .Not}}not{{else}}{{if $i}}and{{else}}match{{end}}{{end}}</span>
-<input name="{{if .Not}}x{{else}}q{{end}}" value="{{.Text}}" autocapitalize="none" spellcheck="false">
-</label>
-{{- end}}
-<label class="condition"><span>{{if .Query}}and{{else}}match{{end}}</span>
-<input name="q" value="" autocapitalize="none" spellcheck="false" placeholder='{{if .Query}}another condition{{else}}tag:inbox and date:1y..{{end}}'></label>
+{{- range $i, $t := .Query}}{{$and := "and"}}{{if not $i}}{{$and = "match"}}{{end}}{{$word := $and}}{{if .Not}}{{$word = "not"}}{{end}}
+<div class="condition{{if .Not}} not{{end}}">
+{{- if $s.Page}}<a class="toggle" href="{{$s.Toggle $i}}" title="{{if .Not}}Match this{{else}}Leave this out{{end}}">{{$word}}</a>
+{{- else}}<button type="button" class="toggle" data-and="{{$and}}" title="Switch between {{$and}} and not">{{$word}}</button>{{end}}
+<input name="{{if .Not}}x{{else}}q{{end}}" value="{{.Text}}" aria-label="Condition" autocapitalize="none" spellcheck="false">
+{{- if $s.Page}}<a class="delete" href="{{$s.Delete $i}}" title="Delete" aria-label="Delete {{if .Not}}not {{end}}{{.Text}}">×</a>{{end}}
+</div>
+{{- end}}{{$and := "match"}}{{if .Query}}{{$and = "and"}}{{end}}
+<div class="condition"><button type="button" class="toggle" data-and="{{$and}}" title="Switch between {{$and}} and not">{{$and}}</button>
+<input name="q" value="" aria-label="New condition" autocapitalize="none" spellcheck="false" placeholder='{{if .Query}}another condition{{else}}tag:inbox and date:1y..{{end}}'></div>
 </div>
 {{- end}}
 
