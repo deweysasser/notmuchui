@@ -24,6 +24,10 @@ type Service interface {
 
 	// Apply starts a change and returns at once. Change reports its progress.
 	Apply(ctx context.Context, who string, r Request) (Change, error)
+	// ApplyAll does the same for up to MaxRequests. What each is about is found
+	// before the first begins, so that one does not hide messages from the next.
+	// Either all start or none.
+	ApplyAll(ctx context.Context, who string, r []Request) ([]Change, error)
 	// Undo puts removed tags back, so it can need confirmation like Apply.
 	Undo(ctx context.Context, who, id string, confirmed bool) (Change, error)
 	Change(ctx context.Context, id string) (Change, error)
@@ -35,6 +39,8 @@ type Service interface {
 	// MoveRule moves a rule by some places; rules run in order.
 	MoveRule(ctx context.Context, id string, by int) error
 	DeleteRule(ctx context.Context, id string) error
+	// Impact counts the mail that rules match, or all rules without any IDs.
+	Impact(ctx context.Context, ids []string) (Impact, error)
 }
 
 // Info describes the archive's settings.
@@ -157,6 +163,10 @@ func (c Change) CanUndo() bool {
 	return c.Changed > 0 && (c.Status == Done || c.Status == Failed || c.Status == Interrupted)
 }
 
+// MaxRequests is the most changes that can be asked for at once. The history
+// must have room for them.
+const MaxRequests = 50
+
 // MaxName is the longest name of a rule, in characters.
 const MaxName = 200
 
@@ -182,6 +192,15 @@ type Rule struct {
 	// notmuch rejects the rule; such a rule is left out of the file.
 	Matches int    `json:"matches"`
 	Broken  string `json:"broken,omitempty"`
+}
+
+// Impact is what rules together would do to the mail that is there.
+type Impact struct {
+	Rules int `json:"rules"`
+	// Messages counts each message once, and Changes those of them without the
+	// tags that a rule wants.
+	Messages int `json:"messages"`
+	Changes  int `json:"changes"`
 }
 
 // Kind tells errors apart that the user can do something about.

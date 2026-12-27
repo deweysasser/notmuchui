@@ -878,6 +878,116 @@ func TestHostileValuesStayInTheirCondition(t *testing.T) {
 	})
 }
 
+// The first change does not hide messages from the next, and undo of all of
+// them brings everything back.
+func TestApplyAll(t *testing.T) {
+	each(t, func(t *testing.T, h *testmail.Home, s mail.Service) {
+		ctx := t.Context()
+		before := h.Run("dump", "--include=tags")
+		var r []mail.Request
+		for _, tags := range []mail.Tags{{Add: []string{"a"}}, {Add: []string{"b"}, Remove: []string{"a"}}} {
+			q := terms("from:bob")
+			r = append(r, mail.Request{Query: q, Tags: tags, Preview: check(s.Preview(ctx, q, tags))})
+		}
+		changes := check(s.ApplyAll(ctx, "me", r))
+		for i, c := range changes {
+			if c = wait(t, s, c); c.Status != mail.Done || c.Matched != 2 || c.Changed != 2 {
+				t.Errorf("%d: %+v", i, c)
+			}
+		}
+		if a, b := h.Run("count", "tag:a"), h.Run("count", "tag:b"); a != "0" || b != "2" {
+			t.Error(a, b)
+		}
+		for _, c := range slices.Backward(changes) {
+			wait(t, s, check(s.Undo(ctx, "me", c.ID, false)))
+		}
+		if after := h.Run("dump", "--include=tags"); after != before {
+			t.Error(after)
+		}
+		known := len(check(s.Changes(ctx)))
+		r[1].Tags.Add = []string{"purge"}
+		for _, bad := range [][]mail.Request{nil, r, make([]mail.Request, mail.MaxRequests+1)} {
+			if _, err := s.ApplyAll(ctx, "me", bad); kind(err) != mail.KindInvalid {
+				t.Error(err)
+			}
+		}
+		if n := len(check(s.Changes(ctx))); n != known {
+			t.Error("some of a refused batch began")
+		}
+	})
+}
+
+// Programs must read combined queries as they are meant.
+func TestCombinedQueries(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		a := open(t, h)
+		defer a.Close()
+		h.Run("tag", "+t", "from:bob or id:shop1@x")
+		for _, queries := range [][]mail.Query{
+			{terms("subject:4470"), terms(`subject:"winter sale"`)},
+			{terms("from:shop.example", "subject:4470"), terms("from:shop.example", "subject:4471"), terms("from:shop.example", "subject:sale")},
+			{terms("subject:4470 or subject:4471"), terms("subject:lunch")},
+			{terms("!from:shop.example"), terms("subject:4470")},
+			{terms("from:shop.example", "!tag:t"), terms("from:bob", "!subject:lunch")},
+			{terms("from:shop.example subject:4470"), terms("not tag:t")},
+			{terms("from:shop.example and not subject:4470"), terms("tag:t")},
+			{terms("subject:/447[01]/"), terms("subject:lunch", "tag:t")},
+			{terms(`subject:"/447(0|1)/"`), terms(`tag:"t"`, "from:bob")},
+			{terms("date:2000.."), terms("subject:lunch")},
+			{terms("date:..1970", "tag:t"), terms("path:two/**", "tag:t")},
+			{terms("order", "from:bob"), terms(`"winter sale"`)},
+		} {
+			want := "(or"
+			for _, q := range queries {
+				want += " " + check(q.Expr())
+			}
+			got := check(check(mail.Combine(queries)).Expr())
+			ids := func(e string) []string {
+				l := strings.Fields(h.Run("search", "--output=messages", "--exclude=false", "--query=sexp", "--", e))
+				slices.Sort(l)
+				return l
+			}
+			if w, g := ids(want+")"), ids(got); !slices.Equal(w, g) || len(w) == 0 {
+				t.Errorf("%s\nmatches %q\nnot     %q", got, g, w)
+			}
+		}
+	})
+}
+
+func TestImpact(t *testing.T) {
+	each(t, func(t *testing.T, h *testmail.Home, s mail.Service) {
+		ctx := t.Context()
+		if i := check(s.Impact(ctx, nil)); i != (mail.Impact{}) {
+			t.Error(i)
+		}
+		save := func(on bool, tags mail.Tags, texts ...string) string {
+			return check(s.SaveRule(ctx, "me", mail.Rule{Name: texts[0], Query: terms(texts...), Tags: tags, On: on}, false)).ID
+		}
+		h.Run("tag", "+a", "+inbox", "id:shop0@x")
+		h.Run("tag", "+a", "from:bob")
+		shop := save(true, mail.Tags{Add: []string{"a"}, Remove: []string{"inbox"}}, "from:shop.example")
+		order := save(false, mail.Tags{Add: []string{"a"}}, "subject:order") // 6 of the shop, 1 of Bob
+		none := save(true, mail.Tags{Add: []string{"a"}}, "subject:nosuchword")
+		for _, c := range []struct {
+			ids  []string
+			want mail.Impact
+		}{
+			{nil, mail.Impact{Rules: 3, Messages: 8, Changes: 7}},
+			{[]string{shop}, mail.Impact{Rules: 1, Messages: 7, Changes: 7}},
+			{[]string{order}, mail.Impact{Rules: 1, Messages: 7, Changes: 5}},
+			{[]string{none, order}, mail.Impact{Rules: 2, Messages: 7, Changes: 5}},
+		} {
+			if got := check(s.Impact(ctx, c.ids)); got != c.want {
+				t.Errorf("%v: %+v, not %+v", c.ids, got, c.want)
+			}
+		}
+		if _, err := s.Impact(ctx, []string{shop, "x"}); kind(err) != mail.KindMissing {
+			t.Error(err)
+		}
+	})
+}
+
 // Taking a condition apart must not change what it matches.
 func TestSplitKeepsMeaning(t *testing.T) {
 	testmail.Each(t, func(t *testing.T, program string) {

@@ -92,17 +92,33 @@ func (a *Archive) Change(_ context.Context, id string) (mail.Change, error) {
 	return mail.Change{}, mail.Missing("That change is not known any more.")
 }
 
-func (a *Archive) Apply(_ context.Context, who string, r mail.Request) (mail.Change, error) {
-	r.Query = r.Query.Clean()
-	expr, err := r.Query.ForChange()
-	if err == nil {
-		err = a.allowed(r.Tags, r.Confirmed)
-	}
-	if err == nil && r.Preview.UUID == "" {
-		err = mail.Invalid("Look at the preview first.")
-	}
+func (a *Archive) Apply(ctx context.Context, who string, r mail.Request) (mail.Change, error) {
+	c, err := a.ApplyAll(ctx, who, []mail.Request{r})
 	if err != nil {
 		return mail.Change{}, err
+	}
+	return c[0], nil
+}
+
+func (a *Archive) ApplyAll(_ context.Context, who string, requests []mail.Request) ([]mail.Change, error) {
+	if len(requests) == 0 || len(requests) > mail.MaxRequests {
+		return nil, mail.Invalid("Ask for 1 to %d changes at once.", mail.MaxRequests)
+	}
+	requests = slices.Clone(requests)
+	exprs := make([]string, len(requests))
+	for i := range requests {
+		r := &requests[i]
+		r.Query = r.Query.Clean()
+		var err error
+		if exprs[i], err = r.Query.ForChange(); err == nil {
+			err = a.allowed(r.Tags, r.Confirmed)
+		}
+		if err == nil && r.Preview.UUID == "" {
+			err = mail.Invalid("Look at the preview first.")
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -113,17 +129,40 @@ func (a *Archive) Apply(_ context.Context, who string, r mail.Request) (mail.Cha
 		}
 	}
 	if waiting >= maxWaiting {
-		return mail.Change{}, mail.Conflict("Too many changes are waiting. Try again when some are done.")
+		return nil, mail.Conflict("Too many changes are waiting. Try again when some are done.")
 	}
-	c := mail.Change{ID: a.newID(), Who: who, When: time.Now(), Query: r.Query, Tags: r.Tags,
-		Status: mail.Waiting, Shown: r.Preview.Count}
-	if err := saveJSON(a.changeFile(c.ID), c); err != nil {
-		return c, err
+	batch := make([]mail.Change, len(requests))
+	for i, r := range requests {
+		batch[i] = mail.Change{ID: a.newID(), Who: who, When: time.Now(), Query: r.Query, Tags: r.Tags,
+			Status: mail.Waiting, Shown: r.Preview.Count}
+		if err := saveJSON(a.changeFile(batch[i].ID), batch[i]); err != nil {
+			for _, c := range batch[:i] {
+				_ = os.Remove(a.changeFile(c.ID))
+			}
+			return nil, err
+		}
 	}
-	a.changes = append(a.changes, c)
+	a.changes = append(a.changes, batch...)
 	a.prune()
-	a.start(c.ID, func(ctx context.Context) error { return a.apply(ctx, c, expr, r.Preview) }, mail.Done)
-	return c, nil
+	a.jobs.Go(func() {
+		a.work.Lock()
+		defer a.work.Unlock()
+		matched, failed := make([][]string, len(batch)), make([]error, len(batch))
+		for i, c := range batch {
+			if failed[i] = errStopped; !a.stopping() {
+				matched[i], failed[i] = a.match(a.ctx, c, exprs[i], requests[i].Preview)
+			}
+		}
+		for i, c := range batch {
+			a.finish(c.ID, func(ctx context.Context) error {
+				if failed[i] != nil {
+					return failed[i]
+				}
+				return a.apply(ctx, c, matched[i])
+			}, mail.Done)
+		}
+	})
+	return slices.Clone(batch), nil
 }
 
 // prune forgets the oldest changes. The caller holds mu.
@@ -143,30 +182,35 @@ func (a *Archive) start(id string, f func(context.Context) error, end mail.Statu
 	a.jobs.Go(func() {
 		a.work.Lock()
 		defer a.work.Unlock()
-		err := a.ctx.Err()
-		if err == nil && !a.stopping() {
-			err = f(a.ctx)
-		} else {
-			err = errStopped
-		}
-		var known *mail.Error
-		if err != nil && !errors.As(err, &known) && !a.stopping() {
-			a.log.Error().Err(err).Str("change", id).Msg("change failed")
-		}
-		err = a.update(id, func(c *mail.Change) {
-			switch {
-			case err == nil:
-				c.Status, c.Error = end, ""
-			case errors.Is(err, errStopped) || a.ctx.Err() != nil:
-				interrupted(c)
-			default:
-				c.Status, c.Error = mail.Failed, mail.AsError(err).Text
-			}
-		})
-		if err != nil {
-			a.log.Error().Err(err).Str("change", id).Msg("cannot store the state of a change")
+		a.finish(id, f, end)
+	})
+}
+
+// finish runs a change and stores how it ended. The caller holds work.
+func (a *Archive) finish(id string, f func(context.Context) error, end mail.Status) {
+	err := a.ctx.Err()
+	if err == nil && !a.stopping() {
+		err = f(a.ctx)
+	} else {
+		err = errStopped
+	}
+	var known *mail.Error
+	if err != nil && !errors.As(err, &known) && !a.stopping() {
+		a.log.Error().Err(err).Str("change", id).Msg("change failed")
+	}
+	err = a.update(id, func(c *mail.Change) {
+		switch {
+		case err == nil:
+			c.Status, c.Error = end, ""
+		case errors.Is(err, errStopped) || a.ctx.Err() != nil:
+			interrupted(c)
+		default:
+			c.Status, c.Error = mail.Failed, mail.AsError(err).Text
 		}
 	})
+	if err != nil {
+		a.log.Error().Err(err).Str("change", id).Msg("cannot store the state of a change")
+	}
 }
 
 // interrupted marks a change that notmuchui did not finish.
@@ -217,29 +261,31 @@ func parts(ids []string) [][]string {
 	return out
 }
 
-func (a *Archive) apply(ctx context.Context, c mail.Change, expr string, p mail.Preview) error {
+// match finds the messages of a change.
+func (a *Archive) match(ctx context.Context, c mail.Change, expr string, p mail.Preview) ([]string, error) {
 	if err := a.update(c.ID, func(c *mail.Change) { c.Status = mail.Running }); err != nil {
-		return err
+		return nil, err
 	}
 	// Whatever arrived or changed after the preview is not touched.
 	expr = "(and " + expr + " (lastmod * " + strconv.FormatUint(p.Revision, 10) + "))"
 	now, err := a.revision(ctx, expr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if now.UUID != p.UUID {
-		return mail.Conflict("The index was rebuilt since the preview. Nothing was changed; start again.")
+		return nil, mail.Conflict("The index was rebuilt since the preview. Nothing was changed; start again.")
 	}
 	// Asked once: other programs may change messages from here on, which would
 	// take them out of a second answer.
 	matched, err := a.search(ctx, expr)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	matched = slices.DeleteFunc(matched, func(id string) bool { return mail.CheckID(id) != nil })
-	if err := a.update(c.ID, func(c *mail.Change) { c.Matched = len(matched) }); err != nil {
-		return err
-	}
+	return matched, a.update(c.ID, func(c *mail.Change) { c.Matched = len(matched) })
+}
+
+func (a *Archive) apply(ctx context.Context, c mail.Change, matched []string) error {
 	journal, err := os.OpenFile(a.touchedFile(c.ID), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err

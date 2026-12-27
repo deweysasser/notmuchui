@@ -180,7 +180,8 @@ func (s site) read(r *http.Response, err error) (int, string) {
 }
 
 var routes = []string{"GET ", "GET senders", "GET messages", "GET message?id=x", "GET preview?q=x&add=y&now=1", "POST apply", "GET history",
-	"GET history/x", "POST undo", "GET rules", "GET rules/edit?id=x", "POST rules/turn", "POST rules/move", "POST rules/drop"}
+	"GET history/x", "POST undo", "GET rules", "GET rules/edit?id=x", "POST rules/turn", "POST rules/move", "POST rules/drop",
+	"GET rules/tag?id=x", "POST rules/tag", "POST rules/term", "GET rules/combine?id=x", "GET rules/impact", "POST rules/combine"}
 
 func (s site) each(c *http.Client, archive string, f func(route string, status int, body string)) {
 	for _, r := range routes {
@@ -480,7 +481,7 @@ func TestJourney(t *testing.T) {
 		status, body = s.get(c, "/a/a/preview?q=from:shop.example&now=1&add=+typed,receipts&add=receipts&add=a+b&remove=&remove=unread")
 		has("picked tags", status, body, `name="add" value="typed, receipts, a b"`, `name="remove" value="unread"`)
 		status, body = s.get(c, "/a/a/rules")
-		has("rules", status, body, "Shop", "5 messages match", "rules.batch")
+		has("rules", status, body, "Shop", ">5 messages</a>", "rules.batch")
 		status, _ = s.post(c, "/a/a/undo", url.Values{"id": {changes[0].ID}})
 		if status != 200 {
 			t.Error(status)
@@ -653,6 +654,122 @@ func TestSenderTerm(t *testing.T) {
 	}
 }
 
+func TestSeveralRules(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		a := check(archive.Open(t.Context(), archive.Config{Program: program, NotmuchConfig: h.Config, StateDir: t.TempDir(), NewTag: "new",
+			Danger: map[string]string{"purge": "it is deleted"}}, zerolog.Nop()))
+		defer a.Close()
+		s := newSite(t, a, none{t: t})
+		c := s.signedIn("al", "a")
+		save := func(name, tag string, q ...mail.Term) string {
+			return check(a.SaveRule(t.Context(), "me", mail.Rule{Name: name, Query: q, Tags: mail.Tags{Add: []string{tag}}, On: true}, true)).ID
+		}
+		bob := mail.Term{Text: "from:bob"}
+		one := save("one", "t1", bob, mail.Term{Text: "subject:lunch"}, mail.Term{Text: "subject:x", Not: true})
+		two := save("two", "t2", bob)
+		three := save("three", "purge", bob, mail.Term{Text: "subject:lunch"})
+		rule := func(id string) mail.Rule {
+			all := check(a.Rules(t.Context()))
+			return all[slices.IndexFunc(all, func(r mail.Rule) bool { return r.ID == id })]
+		}
+		form := func(body string) url.Values {
+			return hidden(strings.Replace(body, `method="post" action="t`, `action="apply" x="`, 1))
+		}
+		must := func(what string, want int) func(int, string) string {
+			return func(status int, body string) string {
+				t.Helper()
+				if status != want {
+					t.Fatalf("%s: %d, not %d\n%s", what, status, want, body)
+				}
+				return body
+			}
+		}
+
+		body := must("rules", 200)(s.get(c, "/a/a/rules"))
+		for _, x := range []string{`<a href="rules/edit?id=` + one + `">one</a>`, `name="id" value="` + two + `" form="selected"`, `aria-label="Remove not subject:x from the rule"`} {
+			if !strings.Contains(body, x) {
+				t.Errorf("no %s", x)
+			}
+		}
+		if n := strings.Count(body, "Remove from the rule"); n != 5 { // not from the rule with one
+			t.Error(n)
+		}
+
+		if !strings.Contains(body, "All 3 rules together match 2 messages. Tagging existing mail would change 2.") {
+			t.Error("no summary", body)
+		}
+		if body = must("impact", 200)(s.get(c, "/a/a/rules/impact?id="+one)); body != "The selected rule matches 1 message. Tagging existing mail would change 1." {
+			t.Error(body)
+		}
+
+		must("none", 422)(s.get(c, "/a/a/rules/tag"))
+		must("none", 422)(s.post(c, "/a/a/rules/turn", nil))
+		must("missing", 404)(s.post(c, "/a/a/rules/turn", url.Values{"id": {one, "x"}}))
+		must("off", 200)(s.post(c, "/a/a/rules/turn", url.Values{"id": {one, three}}))
+		if rule(one).On || !rule(two).On || rule(three).On {
+			t.Error("not those that were selected are off")
+		}
+		must("unseen", 409)(s.post(c, "/a/a/rules/turn", url.Values{"id": {one, three}, "on": {"1"}, "confirmed": {"1"}}))
+		body = must("on", 200)(s.post(c, "/a/a/rules/turn", url.Values{"id": {one, three}, "on": {"1"}}))
+		if rule(one).On || rule(three).On || !strings.Contains(body, "it is deleted") || !strings.Contains(body, `name="confirmed"`) {
+			t.Error("a dangerous rule does not need confirmation", body)
+		}
+		v := form(body)
+		v.Set("confirmed", "1")
+		must("confirmed", 200)(s.post(c, "/a/a/rules/turn", v))
+		if !rule(one).On || !rule(three).On {
+			t.Error("still off")
+		}
+
+		// All three match the same message.
+		body = must("preview", 200)(s.get(c, "/a/a/rules/tag?id="+three+"&id="+one+"&id="+two))
+		v = form(body)
+		must("not confirmed", 422)(s.post(c, "/a/a/rules/tag", v))
+		v.Set("confirmed", "1")
+		must("tag", 200)(s.post(c, "/a/a/rules/tag", v))
+		for i := 0; slices.ContainsFunc(check(a.Changes(t.Context())), mail.Change.Busy); i++ {
+			if i > 500 {
+				t.Fatal("the changes do not end")
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		if n, all := h.Run("count", "tag:t2"), h.Run("count", "tag:t1 and tag:t2 and tag:purge"); n != "2" || all != "1" {
+			t.Error(n, all)
+		}
+
+		must("term", 200)(s.post(c, "/a/a/rules/term", url.Values{"id": {one}, "term": {"subject:x"}, "not": {"1"}}))
+		must("again", 200)(s.post(c, "/a/a/rules/term", url.Values{"id": {one}, "term": {"subject:x"}, "not": {"1"}}))
+		if q := rule(one).Query; !slices.Equal(q, mail.Query{bob, {Text: "subject:lunch"}}) || !rule(one).On {
+			t.Error(q)
+		}
+		must("changed since", 409)(s.post(c, "/a/a/rules/tag", v))
+		must("last term", 422)(s.post(c, "/a/a/rules/term", url.Values{"id": {two}, "term": {"from:bob"}}))
+		body = must("dangerous term", 200)(s.post(c, "/a/a/rules/term", url.Values{"id": {three}, "term": {"subject:lunch"}}))
+		if len(rule(three).Query) != 2 || !strings.Contains(body, `name="confirmed"`) {
+			t.Error("a dangerous rule got wider unasked")
+		}
+	})
+}
+
+func TestRuleName(t *testing.T) {
+	long := strings.Repeat("é", 300)
+	for _, c := range []struct {
+		query, typed, want string
+	}{
+		{`q=from:"news@shop.example"&q=subject:"your++order"&x=tag:x`, "", "from:news@shop.example, subject:your order, not tag:x"},
+		{`q=subject:"a+b"+or+(subject:"c"+and+to:me+)`, "", "subject:a b or (subject:c and to:me)"},
+		{`q=from:"news@shop.example"`, "+Mine+", "Mine"},
+		{`q=` + long, "", long[:2*99] + "…"},
+	} {
+		v := check(url.ParseQuery(c.query + "&add=t&rule=1&name=" + c.typed))
+		f := readForm(v)
+		if f.Name != c.want || f.check() != nil {
+			t.Errorf("%q, not %q (%v)", f.Name, c.want, f.check())
+		}
+	}
+}
+
 // people is an archive with nobody in it, which knows the last search.
 type people struct {
 	mail.Service
@@ -705,4 +822,73 @@ func TestLastSenders(t *testing.T) {
 			t.Error("the search is left after signing out")
 		}
 	}
+}
+
+func TestCombineRules(t *testing.T) {
+	testmail.Each(t, func(t *testing.T, program string) {
+		h := testmail.New(t, program).Shop()
+		a := check(archive.Open(t.Context(), archive.Config{Program: program, NotmuchConfig: h.Config, StateDir: t.TempDir(), NewTag: "new",
+			Danger: map[string]string{"purge": "it is deleted"}}, zerolog.Nop()))
+		defer a.Close()
+		s := newSite(t, a, none{t: t})
+		c := s.signedIn("al", "a")
+		save := func(name string, tags []string, on bool, texts ...string) string {
+			var q mail.Query
+			for _, x := range texts {
+				q = append(q, mail.Term{Text: x})
+			}
+			return check(a.SaveRule(t.Context(), "me", mail.Rule{Name: name, Query: q, Tags: mail.Tags{Add: tags}, On: on}, true)).ID
+		}
+		names := func() (out []string) {
+			for _, r := range check(a.Rules(t.Context())) {
+				out = append(out, r.Name)
+			}
+			return out
+		}
+		get := func(want int, text string, ids ...string) string {
+			t.Helper()
+			status, body := s.get(c, "/a/a/rules/combine?"+url.Values{"id": ids}.Encode())
+			if status != want || !strings.Contains(body, text) {
+				t.Errorf("%d, no %s:\n%s", status, text, body)
+			}
+			return body
+		}
+		form := func(body string) url.Values {
+			return hidden(strings.Replace(body, `action="combine"`, `action="apply"`, 1))
+		}
+		one := save("from:shop.example, subject:4470", []string{"x", "y"}, true, "from:shop.example", "subject:4470")
+		mid := save("between", []string{"z"}, true, "from:bob")
+		two := save("Orders", []string{"y", "x"}, true, `subject:"winter sale"`, "from:shop.example")
+		off := save("off", []string{"x", "y"}, false, "subject:4471")
+		p1, p2 := save("p1", []string{"purge"}, true, "subject:4470"), save("p2", []string{"purge"}, true, "subject:4471")
+
+		get(422, "2 to 30", one)
+		get(422, "same tags", one, mid)
+		get(422, "some are off", one, off)
+		body := get(200, `subject:4470 or subject:&#34;winter sale&#34;`, two, one)
+		if !strings.Contains(body, "same 2 messages") || !strings.Contains(body, `value="Orders"`) {
+			t.Error(body)
+		}
+		v := form(body)
+		if status, body := s.post(c, "/a/a/rules/combine", v); status != 200 {
+			t.Fatal(status, body)
+		}
+		rules := check(a.Rules(t.Context()))
+		if got := names(); !slices.Equal(got, []string{"Orders", "between", "off", "p1", "p2"}) || rules[0].ID != one || !rules[0].On || rules[0].Matches != 2 ||
+			!slices.Equal(rules[0].Query, mail.Query{{Text: "from:shop.example"}, {Text: `subject:4470 or subject:"winter sale"`}}) {
+			t.Error(got, rules[0])
+		}
+		if status, _ := s.post(c, "/a/a/rules/combine", v); status != 404 {
+			t.Error("combined twice", status)
+		}
+		v = form(get(200, "it is deleted", p1, p2))
+		if status, _ := s.post(c, "/a/a/rules/combine", v); status != 422 || len(names()) != 5 {
+			t.Error("a dangerous rule was not confirmed", status, names())
+		}
+		v.Set("confirmed", "1")
+		v.Set("name", "Mine")
+		if status, _ := s.post(c, "/a/a/rules/combine", v); status != 200 || !slices.Equal(names(), []string{"Orders", "between", "off", "Mine"}) {
+			t.Error(status, names())
+		}
+	})
 }

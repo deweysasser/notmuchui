@@ -27,15 +27,17 @@ const (
 
 // params holds the arguments of every operation; each uses some of them.
 type params struct {
-	Who       string       `json:"who,omitempty"`
-	ID        string       `json:"id,omitempty"`
-	Query     mail.Query   `json:"query,omitempty"`
-	Tags      mail.Tags    `json:"tags,omitzero"`
-	Offset    int          `json:"offset,omitempty"`
-	Limit     int          `json:"limit,omitempty"`
-	Request   mail.Request `json:"request,omitzero"`
-	Rule      mail.Rule    `json:"rule,omitzero"`
-	Confirmed bool         `json:"confirmed,omitempty"`
+	Who       string         `json:"who,omitempty"`
+	ID        string         `json:"id,omitempty"`
+	IDs       []string       `json:"ids,omitempty"`
+	Query     mail.Query     `json:"query,omitempty"`
+	Tags      mail.Tags      `json:"tags,omitzero"`
+	Offset    int            `json:"offset,omitempty"`
+	Limit     int            `json:"limit,omitempty"`
+	Request   mail.Request   `json:"request,omitzero"`
+	Requests  []mail.Request `json:"requests,omitempty"`
+	Rule      mail.Rule      `json:"rule,omitzero"`
+	Confirmed bool           `json:"confirmed,omitempty"`
 }
 
 type operation func(context.Context, mail.Service, params) (any, error)
@@ -51,6 +53,9 @@ var operations = map[string]operation{
 	"message": func(c context.Context, s mail.Service, p params) (any, error) { return s.Message(c, p.ID) },
 	"preview": func(c context.Context, s mail.Service, p params) (any, error) { return s.Preview(c, p.Query, p.Tags) },
 	"apply":   func(c context.Context, s mail.Service, p params) (any, error) { return s.Apply(c, p.Who, p.Request) },
+	"applyall": func(c context.Context, s mail.Service, p params) (any, error) {
+		return s.ApplyAll(c, p.Who, p.Requests)
+	},
 	"undo": func(c context.Context, s mail.Service, p params) (any, error) {
 		return s.Undo(c, p.Who, p.ID, p.Confirmed)
 	},
@@ -64,6 +69,7 @@ var operations = map[string]operation{
 		return nil, s.MoveRule(c, p.ID, p.Offset)
 	},
 	"deleterule": func(c context.Context, s mail.Service, p params) (any, error) { return nil, s.DeleteRule(c, p.ID) },
+	"impact":     func(c context.Context, s mail.Service, p params) (any, error) { return s.Impact(c, p.IDs) },
 }
 
 // Handler answers a Client with what s does.
@@ -206,6 +212,9 @@ func (c *Client) Preview(ctx context.Context, q mail.Query, t mail.Tags) (mail.P
 func (c *Client) Apply(ctx context.Context, who string, r mail.Request) (mail.Change, error) {
 	return call[mail.Change](ctx, c, "apply", params{Who: who, Request: r})
 }
+func (c *Client) ApplyAll(ctx context.Context, who string, r []mail.Request) ([]mail.Change, error) {
+	return call[[]mail.Change](ctx, c, "applyall", params{Who: who, Requests: r})
+}
 func (c *Client) Undo(ctx context.Context, who, id string, confirmed bool) (mail.Change, error) {
 	return call[mail.Change](ctx, c, "undo", params{Who: who, ID: id, Confirmed: confirmed})
 }
@@ -228,4 +237,7 @@ func (c *Client) MoveRule(ctx context.Context, id string, by int) error {
 func (c *Client) DeleteRule(ctx context.Context, id string) error {
 	_, err := call[any](ctx, c, "deleterule", params{ID: id})
 	return err
+}
+func (c *Client) Impact(ctx context.Context, ids []string) (mail.Impact, error) {
+	return call[mail.Impact](ctx, c, "impact", params{IDs: ids})
 }

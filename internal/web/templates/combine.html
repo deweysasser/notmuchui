@@ -1,0 +1,17 @@
+{{define "main"}}{{with .Data}}
+<h1>Combine {{len .Rules}} rules into one</h1>
+<form class="change" method="post" action="combine">
+<label>Name <input name="name" value="{{.Name}}" maxlength="200" size="50"></label>
+{{template "conditions" .Search}}
+<p class="effect">{{template "tags" .Tags}}</p>
+<p>It matches the same {{number .Count}} {{plural .Count "message" "messages"}} as the {{len .Rules}} rules do now{{if not .On}}, and is off like them{{end}}.</p>
+{{if .Dangers}}<div class="danger">{{range .Dangers}}<p><strong>{{.Tag}}</strong>: {{.Why}}</p>{{end}}
+<label class="check"><input type="checkbox" name="confirmed" value="1" required> I want this for all new mail that matches</label></div>{{end}}
+<button{{if .Dangers}} class="risky"{{end}}>Combine {{len .Rules}} rules</button>
+<a href="../rules">Cancel</a>
+<h2>It replaces</h2>
+<ol class="rules compact">{{range .Rules}}
+<li><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="seen" value="{{.Seen}}"><div class="rule"><h2>{{.Name}}</h2>{{template "conditions" .Search}}</div></li>{{end}}</ol>
+<p class="hint">It takes the place of the first of them in the order of rules. Combining cannot be undone.</p>
+</form>
+{{end}}{{end}}

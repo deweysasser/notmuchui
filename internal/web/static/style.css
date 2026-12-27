@@ -54,6 +54,9 @@ button, .button { display: inline-block; background: var(--main); border-color: 
 .terms { list-style: none; padding: 0; margin: .5rem 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 .terms li { background: var(--tint); border-radius: 6px; padding: .15rem .6rem; }
 .terms .not { background: var(--bad-tint); }
+.terms .deletable { position: relative; padding-right: 1.7rem; }
+.terms .delete { position: absolute; top: 0; right: 0; padding: 0; width: 1.5rem; line-height: 1.5rem; border: 0; background: none; color: var(--soft); }
+.terms .delete:hover { background: var(--bad); color: var(--paper); }
 table { border-collapse: collapse; width: 100%; }
 th { text-align: left; font-weight: 500; color: var(--soft); font-size: .9rem; }
 th, td { padding: .4rem .9rem .4rem 0; border-bottom: 1px solid var(--line); vertical-align: top; overflow-wrap: anywhere; }
@@ -89,8 +92,23 @@ legend { padding: 0; margin-bottom: .3rem; }
 .traits td:last-child a + a { margin-left: .6rem; }
 .rules { padding: 0; list-style: none; }
 .rules > li { border-top: 1px solid var(--line); padding: 1rem 0; }
+.rules > li { scroll-margin-top: 4.5rem; }
 .rules h2 { margin: 0; }
-.off .terms, .off .effect { opacity: .6; }
+.rules h2 input { margin: 0 .3rem 0 0; vertical-align: -.1rem; }
+.impact { margin: .4rem 0 0; font-weight: 600; }
+.selected { position: sticky; top: 0; z-index: 1; background: var(--paper); padding: .6rem 0; }
+.off .terms li, .off .effect { opacity: .6; }
+.compact > li { padding: .45rem 0; }
+.rule { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .5rem; font-size: .92rem; }
+.rule h2 { font-size: 1rem; margin-right: .3rem; overflow-wrap: anywhere; }
+.rule .terms { display: contents; }
+.rule .terms li { padding-top: 0; padding-bottom: 0; }
+.rule .effect .tag { font-size: .85rem; padding: 0 .45rem; }
+.actions .count { margin-left: auto; font-size: .9rem; white-space: nowrap; }
+.compact .error { margin: .3rem 0; padding: .3rem .6rem; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; margin: .25rem 0 0 1.55rem; }
+.actions form { margin: 0; display: flex; gap: .3rem; }
+.actions button, .actions .button { font-size: .8rem; line-height: 1.3; padding: .1rem .5rem; }
 .pick { position: fixed; inset: auto 0 0; display: flex; justify-content: center; gap: .6rem; padding: .8rem; background: var(--paper); border-top: 1px solid var(--line); }
 @media (max-width: 40rem) {
   .messages thead { display: none; }
