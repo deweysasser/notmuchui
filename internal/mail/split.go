@@ -22,6 +22,18 @@ func (t Term) Split() []Term {
 	return []Term{t}
 }
 
+// Split does this with every term, unless they would be too many.
+func (q Query) Split() Query {
+	var out Query
+	for _, t := range q {
+		out = append(out, t.Split()...)
+	}
+	if out = out.Clean(); len(out) > maxTerms {
+		return q.Clean()
+	}
+	return out
+}
+
 var (
 	fieldName = regexp.MustCompile(`^([\pL\pN_.]+):`)
 	joins     = regexp.MustCompile(`^(?i:or|xor|(?:near|adj)(?:/\d+)?)$`)

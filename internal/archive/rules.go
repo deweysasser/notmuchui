@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -18,6 +17,10 @@ func (a *Archive) loadRules(ctx context.Context) error {
 	err := loadJSON(a.path("rules.json"), &a.rules)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
+	}
+	// Older versions kept conditions as they were typed, such as "-tag:x".
+	for i := range a.rules {
+		a.rules[i].Query = a.rules[i].Query.Split()
 	}
 	// Another version of notmuch, or other settings, may see them differently.
 	// If that cannot be told now, the old file stays.
@@ -94,7 +97,7 @@ func (a *Archive) Rules(ctx context.Context) ([]mail.Rule, error) {
 }
 
 func (a *Archive) SaveRule(ctx context.Context, who string, r mail.Rule, confirmed bool) (mail.Rule, error) {
-	r.Query = r.Query.Clean()
+	r.Query = r.Query.Split()
 	var err error
 	if r.Name, err = mail.CheckName(r.Name); err != nil {
 		return r, err
@@ -120,7 +123,7 @@ func (a *Archive) SaveRule(ctx context.Context, who string, r mail.Rule, confirm
 	if r.ID == "" {
 		// The same form sent twice makes one rule.
 		for _, old := range rules {
-			if old.Name == r.Name && reflect.DeepEqual(old.Query, r.Query) && old.Tags.String() == r.Tags.String() {
+			if old.Name == r.Name && old.Same(r) {
 				r.ID = old.ID
 			}
 		}
