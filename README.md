@@ -20,7 +20,8 @@ send or delete mail. Deleting mail by tag is up to the archive's own jobs.
 **Contents:** [Requirements](#requirements) · [Quick start](#quick-start) ·
 [Using it](#using-it) · [Searches](#searches) · [Rules](#rules) ·
 [Options](#options) · [Several people, with login](#several-people-with-login) ·
-[Security](#security) · [Limits](#limits) · [Development](#development)
+[Security](#security) · [Limits](#limits) · [Development](#development) ·
+[License](#license)
 
 ## Requirements
 
@@ -227,3 +228,11 @@ program, or against those named in `NOTMUCHUI_TEST_PROGRAMS`, separated by colon
 | `internal/mail` | Types and queries |
 
 The design and its reasons are in `docs/superpowers/specs/`.
+
+## License
+
+[MIT + No Capture 1.1](https://github.com/the-shop/mitnc/tree/v1.1)
+(`LicenseRef-MITNC-1.1`), copyright 2026 Dewey Sasser. It gives the rights of the
+MIT license, commercial use included, to everyone except the AI companies that its
+section 2 excludes. It is source-available, not an OSI open source license. The
+text in [LICENSE](LICENSE) is what counts.
