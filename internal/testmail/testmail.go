@@ -77,7 +77,7 @@ func (h *Home) Add(folder, id, from, subject, more string) string {
 // Run runs the program and returns its output.
 func (h *Home) Run(args ...string) string {
 	h.t.Helper()
-	cmd := exec.Command(h.Program, args...)
+	cmd := exec.Command(h.Program, args...) // #nosec G204 -- tests run notmuch as named
 	cmd.Env = append(os.Environ(), "NOTMUCH_CONFIG="+h.Config)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

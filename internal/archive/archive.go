@@ -499,7 +499,7 @@ func saveJSON(path string, v any) error {
 }
 
 func loadJSON(path string, v any) error {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- a file in the archive's own state directory
 	if err != nil {
 		return err
 	}

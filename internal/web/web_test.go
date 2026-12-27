@@ -365,8 +365,11 @@ func TestLocalToken(t *testing.T) {
 
 func hidden(body string) url.Values {
 	v := url.Values{}
-	form := body[strings.Index(body, `action="apply"`):]
-	form = form[:strings.Index(form, "</form>")]
+	_, form, ok := strings.Cut(body, `action="apply"`)
+	form, _, end := strings.Cut(form, "</form>")
+	if !ok || !end {
+		panic("no form for apply in\n" + body)
+	}
 	unescape := strings.NewReplacer("&#34;", `"`, "&amp;", "&", "&lt;", "<", "&gt;", ">", "&#39;", "'", "&#43;", "+")
 	for _, m := range regexp.MustCompile(`<input type="hidden" name="(\w+)" value="([^"]*)">`).FindAllStringSubmatch(form, -1) {
 		v.Add(m[1], unescape.Replace(m[2]))

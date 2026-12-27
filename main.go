@@ -12,14 +12,18 @@ import (
 )
 
 func main() {
+	os.Exit(run())
+}
 
+// run returns the exit code, so that its deferred calls run before os.Exit.
+func run() int {
 	var options program.Options
 
 	kongContext, err := options.Parse(os.Args[1:])
 
 	if err != nil {
 		fmt.Println(err)
-		os.Exit(1)
+		return 1
 	}
 
 	// Put the default logger in the background context so that it's available everywhere
@@ -42,6 +46,7 @@ func main() {
 	// This ends up calling options.Run()
 	if err := kongContext.Run(&options); err != nil {
 		log.Err(err).Msg("Program failed")
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
