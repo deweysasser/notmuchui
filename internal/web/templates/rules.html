@@ -32,7 +32,11 @@
 {{- range $i, $t := .Query}}<li class="{{if .Not}}not{{end}}{{if eq $i $r.Differs}} differs{{end}}{{if gt (len $r.Query) 1}} deletable{{end}}">{{if .Not}}<b>not</b> {{end}}<code>{{.Text}}</code>
 {{- if gt (len $r.Query) 1}}<form method="post" action="rules/term"><input type="hidden" name="id" value="{{$r.ID}}"><input type="hidden" name="term" value="{{.Text}}">{{if .Not}}<input type="hidden" name="not" value="1">{{end}}<button class="delete" title="Remove from the rule" aria-label="Remove {{if .Not}}not {{end}}{{.Text}} from the rule">×</button></form>{{end}}</li>{{end}}
 </ul>
-<span class="effect">{{template "tags" .Tags}}</span></div>
+{{- $n := add (len .Tags.Add) (len .Tags.Remove)}}
+<ul class="effect">
+{{- range .Tags.Add}}<li class="tag add{{if gt $n 1}} deletable{{end}}">+{{.}}{{if gt $n 1}}{{template "dropaction" (dropaction $r.ID . false)}}{{end}}</li> {{end}}
+{{- range .Tags.Remove}}<li class="tag remove{{if gt $n 1}} deletable{{end}}">−{{.}}{{if gt $n 1}}{{template "dropaction" (dropaction $r.ID . true)}}{{end}}</li> {{end}}
+</ul></div>
 {{if .Broken}}<p class="error">This rule is not used, as it cannot work now. {{.Broken}}</p>{{end}}
 <div class="actions"><a class="button quiet" href="{{rulelink .Rule true}}">Tag existing mail</a>
 <form method="post" action="rules/turn"><input type="hidden" name="id" value="{{.ID}}">{{if .On}}<button class="quiet">Turn off</button>{{else}}<button class="quiet" name="on" value="1">Turn on</button>{{end}}</form>
@@ -40,3 +44,5 @@
 <form method="post" action="rules/drop"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Delete</button></form>
 <a class="count" href="{{.Search.To "messages"}}" title="Matching now. Saved by {{.Who}}, {{date .When}}">{{number .Matches}} {{plural .Matches "message" "messages"}}</a></div>
 </li>{{end}}
+
+{{define "dropaction"}}<form method="post" action="rules/action"><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="tag" value="{{.Tag}}">{{if .Remove}}<input type="hidden" name="remove" value="1">{{end}}<button class="delete" title="Remove from the rule" aria-label="Remove {{if .Remove}}−{{else}}+{{end}}{{.Tag}} from the rule">×</button></form>{{end}}

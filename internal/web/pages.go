@@ -53,6 +53,13 @@ var functions = template.FuncMap{
 	"name":    func(from string) string { n, a := address(from); return cmp.Or(n, a, from) },
 	"address": func(from string) string { _, a := address(from); return a },
 	"join":    func(l []string) string { return strings.Join(l, ", ") },
+	"add":     func(a, b int) int { return a + b },
+	"dropaction": func(id, tag string, remove bool) any {
+		return struct {
+			ID, Tag string
+			Remove  bool
+		}{id, tag, remove}
+	},
 	"messagelink": func(id string, s search, at int) string {
 		v := s.values()
 		if at > 0 {
@@ -1156,6 +1163,34 @@ func (r *request) dropTerm() error {
 		return r.redirect("preview?" + ruleValues(u, false).Encode())
 	}
 	if _, err := r.mail.SaveRule(r.Context(), r.who(), u, !u.On); err != nil {
+		return about(u, err)
+	}
+	return r.redirect("rules#rule-" + u.ID)
+}
+
+// dropAction takes one tag to add or remove out of a rule.
+func (r *request) dropAction() error {
+	u, err := r.rule(r.PostFormValue("id"))
+	if err != nil {
+		return err
+	}
+	tags := &u.Tags.Add
+	if r.PostFormValue("remove") != "" {
+		tags = &u.Tags.Remove
+	}
+	i := slices.Index(*tags, r.PostFormValue("tag"))
+	if i < 0 { // done already, in another tab
+		return r.redirect("rules#rule-" + u.ID)
+	}
+	if len(u.Tags.Add)+len(u.Tags.Remove) == 1 {
+		return mail.Invalid("A rule needs a tag to add or remove. Delete the rule instead.")
+	}
+	*tags = slices.Delete(slices.Clone(*tags), i, i+1)
+	if err := r.duplicate(u); err != nil {
+		return err
+	}
+	// It does less than before: what is left was confirmed already.
+	if _, err := r.mail.SaveRule(r.Context(), r.who(), u, true); err != nil {
 		return about(u, err)
 	}
 	return r.redirect("rules#rule-" + u.ID)

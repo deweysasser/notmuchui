@@ -183,7 +183,7 @@ func (s site) read(r *http.Response, err error) (int, string) {
 
 var routes = []string{"GET ", "GET senders", "GET messages", "GET message?id=x", "GET preview?q=x&add=y&now=1", "POST apply", "GET history",
 	"GET history/x", "POST undo", "GET rules", "GET rules/edit?id=x", "POST rules/turn", "POST rules/move", "POST rules/drop",
-	"GET rules/tag?id=x", "POST rules/tag", "POST rules/term", "GET rules/combine?id=x", "GET rules/impact", "POST rules/combine"}
+	"GET rules/tag?id=x", "POST rules/tag", "POST rules/term", "POST rules/action", "GET rules/combine?id=x", "GET rules/impact", "POST rules/combine"}
 
 func (s site) each(c *http.Client, archive string, f func(route string, status int, body string)) {
 	for _, r := range routes {
@@ -754,6 +754,21 @@ func TestSeveralRules(t *testing.T) {
 		if len(rule(three).Query) != 2 || !strings.Contains(body, `name="confirmed"`) {
 			t.Error("a dangerous rule got wider unasked")
 		}
+
+		four := check(a.SaveRule(t.Context(), "me", mail.Rule{Name: "four", Query: mail.Query{bob}, Tags: mail.Tags{Add: []string{"t4", "purge"}, Remove: []string{"unread"}}, On: true}, true)).ID
+		body = must("rules", 200)(s.get(c, "/a/a/rules"))
+		for _, x := range []string{`aria-label="Remove +t4 from the rule"`, `aria-label="Remove −unread from the rule"`} {
+			if !strings.Contains(body, x) {
+				t.Errorf("no %s", x)
+			}
+		}
+		must("action", 200)(s.post(c, "/a/a/rules/action", url.Values{"id": {four}, "tag": {"unread"}, "remove": {"1"}}))
+		must("again", 200)(s.post(c, "/a/a/rules/action", url.Values{"id": {four}, "tag": {"unread"}, "remove": {"1"}}))
+		must("add", 200)(s.post(c, "/a/a/rules/action", url.Values{"id": {four}, "tag": {"t4"}}))
+		if g := rule(four).Tags; !slices.Equal(g.Add, []string{"purge"}) || len(g.Remove) != 0 || !rule(four).On {
+			t.Error(g)
+		}
+		must("last action", 422)(s.post(c, "/a/a/rules/action", url.Values{"id": {four}, "tag": {"purge"}}))
 	})
 }
 
@@ -952,6 +967,11 @@ func TestDuplicateRules(t *testing.T) {
 		has("an edit", 409, same)(s.get(c, "/a/a/preview?rule=1&rid=4&name=four&q=subject:lunch&q=from:bob&add=z"))
 		has("no change", 200)(s.get(c, "/a/a/preview?rule=1&rid=1&name=other&q=from:bob&x=tag:x&add=x"))
 		has("less", 409, "“four”")(s.post(c, "/a/a/rules/term", url.Values{"id": {"3"}, "term": {"subject:lunch"}}))
+		more := check(a.SaveRule(t.Context(), "me", mail.Rule{Name: "more", Query: mail.Query{{Text: "from:bob"}}, Tags: mail.Tags{Add: []string{"z"}, Remove: []string{"q"}}, On: true}, true)).ID
+		has("fewer tags", 409, "“four”")(s.post(c, "/a/a/rules/action", url.Values{"id": {more}, "tag": {"q"}, "remove": {"1"}}))
+		if err := a.DeleteRule(t.Context(), more); err != nil {
+			t.Fatal(err)
+		}
 		form.Set("add", "z3")
 		has("saved", 200)(s.post(c, "/a/a/apply", form))
 		has("sent twice", 200)(s.post(c, "/a/a/apply", form))
