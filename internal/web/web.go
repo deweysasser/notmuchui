@@ -124,6 +124,7 @@ func New(cfg Config, log zerolog.Logger) (*Site, error) {
 		"GET /a/{archive}/rules/combine":  (*request).previewCombined,
 		"POST /a/{archive}/rules/combine": (*request).combineRules,
 		"POST /a/{archive}/rules/term":    (*request).dropTerm,
+		"POST /a/{archive}/rules/action":  (*request).dropAction,
 		"POST /a/{archive}/rules/move":    (*request).moveRule,
 		"POST /a/{archive}/rules/drop":    (*request).dropRule,
 	} {
