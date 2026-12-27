@@ -1,18 +1,31 @@
 {{define "main"}}{{with .Data}}
 <h1>Rules</h1>
 {{if .Rules}}<p class="sub">These tag new mail, in this order.</p>
-<ol class="rules">{{range .Rules}}
-<li{{if not .On}} class="off"{{end}}><h2>{{.Name}}{{if not .On}} <span class="muted">(off)</span>{{end}}</h2>
+<p class="impact" id="impact" role="status">{{.Impact}}</p>
+<form class="selected row" id="selected" action="rules/tag" aria-label="Selected rules">
+<label class="check" id="all" hidden><input type="checkbox"> All</label>
+<span>Selected rules:</span>
+<button class="quiet">Tag existing mail</button>
+<button class="quiet" formmethod="post" formaction="rules/turn" name="on" value="1">Turn on</button>
+<button class="quiet" formmethod="post" formaction="rules/turn">Turn off</button>
+<button class="quiet" formaction="rules/combine">Combine</button>
+</form>
+<ol class="rules compact">{{range .Rules}}{{$r := .}}
+<li id="rule-{{.ID}}"{{if not .On}} class="off"{{end}}>
+<div class="rule"><h2><input type="checkbox" name="id" value="{{.ID}}" form="selected" aria-label="Select {{.Name}}"> <a href="rules/edit?id={{.ID}}">{{.Name}}</a>{{if not .On}} <span class="muted">(off)</span>{{end}}</h2>
+<ul class="terms">
+{{- range .Query}}<li class="{{if .Not}}not{{end}}{{if gt (len $r.Query) 1}} deletable{{end}}">{{if .Not}}<b>not</b> {{end}}<code>{{.Text}}</code>
+{{- if gt (len $r.Query) 1}}<form method="post" action="rules/term"><input type="hidden" name="id" value="{{$r.ID}}"><input type="hidden" name="term" value="{{.Text}}">{{if .Not}}<input type="hidden" name="not" value="1">{{end}}<button class="delete" title="Remove from the rule" aria-label="Remove {{if .Not}}not {{end}}{{.Text}} from the rule">×</button></form>{{end}}</li>{{end}}
+</ul>
+<span class="effect">{{template "tags" .Tags}}</span></div>
 {{if .Broken}}<p class="error">This rule is not used, as it cannot work now. {{.Broken}}</p>{{end}}
-{{template "conditions" .Search}}
-<p class="effect">{{template "tags" .Tags}}</p>
-<p class="hint"><a href="{{.Search.To "messages"}}">{{number .Matches}} {{plural .Matches "message matches" "messages match"}} now</a>. {{.Who}}, {{date .When}}</p>
-<div class="row"><a class="button quiet" href="rules/edit?id={{.ID}}">Edit</a>
-<a class="button quiet" href="{{rulelink .Rule true}}">Tag existing mail</a>
+<div class="actions"><a class="button quiet" href="{{rulelink .Rule true}}">Tag existing mail</a>
 <form method="post" action="rules/turn"><input type="hidden" name="id" value="{{.ID}}">{{if .On}}<button class="quiet">Turn off</button>{{else}}<button class="quiet" name="on" value="1">Turn on</button>{{end}}</form>
-<form method="post" action="rules/move"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet" name="up" value="1">Move up</button> <button class="quiet" name="down" value="1">Move down</button></form>
-<form method="post" action="rules/drop"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Delete</button></form></div>
+<form method="post" action="rules/move"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet" name="up" value="1" title="Move up" aria-label="Move up">↑</button> <button class="quiet" name="down" value="1" title="Move down" aria-label="Move down">↓</button></form>
+<form method="post" action="rules/drop"><input type="hidden" name="id" value="{{.ID}}"><button class="quiet">Delete</button></form>
+<a class="count" href="{{.Search.To "messages"}}" title="Matching now. Saved by {{.Who}}, {{date .When}}">{{number .Matches}} {{plural .Matches "message" "messages"}}</a></div>
 </li>{{end}}</ol>
+<script src="/static/rules.js" defer></script>
 {{else}}<p>There are no rules. <a href="messages">Search for messages</a>, and choose “new mail that matches” when you tag them.</p>{{end}}
 <details class="hint"><summary>When rules run</summary><p>The archive's index job must run them after it finds new mail, and before it removes the tag <code>{{.Info.NewTag}}</code>:</p>
 <pre>notmuch tag --batch --input={{.Info.RulesFile}}</pre>

@@ -165,6 +165,44 @@ func (a *Archive) DeleteRule(_ context.Context, id string) error {
 	return a.storeRules(slices.Delete(slices.Clone(a.rules), i, i+1))
 }
 
+func (a *Archive) Impact(ctx context.Context, ids []string) (mail.Impact, error) {
+	a.mu.Lock()
+	rules := slices.Clone(a.rules)
+	a.mu.Unlock()
+	for _, id := range ids {
+		if index(rules, id) < 0 {
+			return mail.Impact{}, mail.Missing("One of these rules does not exist any more.")
+		}
+	}
+	var out mail.Impact
+	matches, changes := "(or", "(or"
+	for _, r := range rules {
+		expr, err := r.Query.ForChange()
+		if len(ids) > 0 && !slices.Contains(ids, r.ID) || r.Broken != "" || err != nil {
+			continue
+		}
+		out.Rules++
+		matches += " " + expr
+		changes += " (and " + expr + " (or"
+		for _, t := range r.Tags.Add {
+			changes += " (not " + mail.TagExpr(t) + ")"
+		}
+		for _, t := range r.Tags.Remove {
+			changes += " " + mail.TagExpr(t)
+		}
+		changes += "))"
+	}
+	if out.Rules == 0 {
+		return out, nil
+	}
+	n, err := a.counts(ctx, []string{matches + ")", changes + ")"})
+	if err != nil {
+		return out, err
+	}
+	out.Messages, out.Changes = n[0], n[1]
+	return out, nil
+}
+
 func index(rules []mail.Rule, id string) int {
 	return slices.IndexFunc(rules, func(r mail.Rule) bool { return r.ID == id })
 }

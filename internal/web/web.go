@@ -106,20 +106,26 @@ func New(cfg Config, log zerolog.Logger) (*Site, error) {
 	for pattern, h := range map[string]page{
 		"GET /a/{archive}/{$}": (*request).start,
 		// Here too, as the cookie of a local session is only sent below /a/.
-		"POST /a/{archive}/logout":      func(r *request) error { s.logout(r.w, r.Request); return nil },
-		"GET /a/{archive}/senders":      (*request).senders,
-		"GET /a/{archive}/messages":     (*request).messages,
-		"GET /a/{archive}/message":      (*request).message,
-		"GET /a/{archive}/preview":      (*request).preview,
-		"POST /a/{archive}/apply":       (*request).apply,
-		"GET /a/{archive}/history":      (*request).history,
-		"GET /a/{archive}/history/{id}": (*request).change,
-		"POST /a/{archive}/undo":        (*request).undo,
-		"GET /a/{archive}/rules":        (*request).rules,
-		"GET /a/{archive}/rules/edit":   (*request).editRule,
-		"POST /a/{archive}/rules/turn":  (*request).turnRule,
-		"POST /a/{archive}/rules/move":  (*request).moveRule,
-		"POST /a/{archive}/rules/drop":  (*request).dropRule,
+		"POST /a/{archive}/logout":        func(r *request) error { s.logout(r.w, r.Request); return nil },
+		"GET /a/{archive}/senders":        (*request).senders,
+		"GET /a/{archive}/messages":       (*request).messages,
+		"GET /a/{archive}/message":        (*request).message,
+		"GET /a/{archive}/preview":        (*request).preview,
+		"POST /a/{archive}/apply":         (*request).apply,
+		"GET /a/{archive}/history":        (*request).history,
+		"GET /a/{archive}/history/{id}":   (*request).change,
+		"POST /a/{archive}/undo":          (*request).undo,
+		"GET /a/{archive}/rules":          (*request).rules,
+		"GET /a/{archive}/rules/edit":     (*request).editRule,
+		"POST /a/{archive}/rules/turn":    (*request).turnRules,
+		"GET /a/{archive}/rules/impact":   (*request).impact,
+		"GET /a/{archive}/rules/tag":      (*request).previewRules,
+		"POST /a/{archive}/rules/tag":     (*request).applyRules,
+		"GET /a/{archive}/rules/combine":  (*request).previewCombined,
+		"POST /a/{archive}/rules/combine": (*request).combineRules,
+		"POST /a/{archive}/rules/term":    (*request).dropTerm,
+		"POST /a/{archive}/rules/move":    (*request).moveRule,
+		"POST /a/{archive}/rules/drop":    (*request).dropRule,
 	} {
 		mux.HandleFunc(pattern, s.inArchive(h))
 	}
@@ -162,7 +168,7 @@ func (s *Site) outer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		h := w.Header()
-		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		h.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")

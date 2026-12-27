@@ -132,6 +132,25 @@ func (s search) Sender(from string) mail.Term {
 	return term
 }
 
+// name describes the search, for a rule without a name.
+func (s search) name() string {
+	const most = 100
+	var parts []string
+	for _, t := range s.Query {
+		text := strings.Join(strings.Fields(strings.ReplaceAll(t.Text, `"`, " ")), " ")
+		text = strings.NewReplacer(": ", ":", " )", ")").Replace(text) // where a quote was
+		if t.Not {
+			text = "not " + text
+		}
+		parts = append(parts, text)
+	}
+	name := []rune(strings.Join(parts, ", "))
+	if len(name) > most {
+		name = append(name[:most-1], '…')
+	}
+	return string(name)
+}
+
 // Without returns the search with one term less.
 func (s search) Without(i int) search {
 	return search{slices.Delete(slices.Clone(s.Query), i, i+1)}
@@ -486,8 +505,12 @@ func (f form) tags() mail.Tags { return mail.Tags{Add: splitTags(f.Add), Remove:
 func readForm(v url.Values) form {
 	// Several values when recent tags are picked.
 	tags := func(field string) string { return strings.Join(splitTags(strings.Join(v[field], ",")), ", ") }
-	return form{Search: readSearch(v), Add: tags("add"), Remove: tags("remove"), Now: v.Get("now") != "",
+	f := form{Search: readSearch(v), Add: tags("add"), Remove: tags("remove"), Now: v.Get("now") != "",
 		Rule: v.Get("rule") != "", ID: v.Get("rid"), Name: strings.TrimSpace(v.Get("name"))}
+	if f.Rule && f.Name == "" {
+		f.Name = f.Search.name()
+	}
+	return f
 }
 
 func ruleValues(r mail.Rule, now bool) url.Values {
@@ -655,10 +678,52 @@ func (r *request) rules() error {
 	for i, u := range rules {
 		rows[i] = row{u, search{u.Query}}
 	}
+	var impact string
+	if i, err := r.mail.Impact(r.Context(), nil); err == nil { // the page is useful without it
+		impact = impactText(i, false)
+	}
 	return r.show("rules", "Rules", struct {
-		Rules []row
-		Info  mail.Info
-	}{rows, info})
+		Rules  []row
+		Info   mail.Info
+		Impact string
+	}{rows, info, impact})
+}
+
+// impact is for rules.js, when the selection changes.
+func (r *request) impact() error {
+	ids := r.URL.Query()["id"]
+	i, err := r.mail.Impact(r.Context(), ids)
+	if err != nil {
+		return err
+	}
+	r.w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, err = r.w.Write([]byte(impactText(i, len(ids) > 0)))
+	return err
+}
+
+func impactText(i mail.Impact, selected bool) string {
+	number := functions["number"].(func(int) string)
+	who := "All " + number(i.Rules) + " rules together match "
+	switch {
+	case selected && i.Rules == 1:
+		who = "The selected rule matches "
+	case selected:
+		who = "The " + number(i.Rules) + " selected rules together match "
+	case i.Rules == 1:
+		who = "The rule matches "
+	}
+	what := number(i.Messages) + " messages"
+	if i.Messages == 1 {
+		what = "1 message"
+	}
+	switch {
+	case i.Messages == 0:
+		return who + "no message."
+	case i.Changes == 0:
+		return who + what + ", already tagged."
+	default:
+		return who + what + ". Tagging existing mail would change " + number(i.Changes) + "."
+	}
 }
 
 func (r *request) rule(id string) (mail.Rule, error) {
@@ -685,28 +750,310 @@ func (r *request) editRule() error {
 	}{u, search{u.Query}})
 }
 
-func (r *request) turnRule() error {
+// several is a rule on the page that asks about several.
+type several struct {
+	mail.Rule
+	Search  search
+	Preview mail.Preview
+	Dangers []danger
+}
+
+// Seen tells whether a rule is still the one that was shown.
+func (s several) Seen() string { return seen(s.Rule) }
+func seen(u mail.Rule) string  { return strconv.FormatInt(u.When.UnixNano(), 10) }
+
+// picked returns the rules with these IDs, in the order they run in.
+func (r *request) picked(ids []string) ([]several, error) {
+	if len(ids) == 0 {
+		return nil, mail.Invalid("Select at least one rule first.")
+	}
+	rules, err := r.mail.Rules(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	info, err := r.mail.Info(r.Context())
+	if err != nil {
+		return nil, err
+	}
+	var out []several
+	for _, u := range rules {
+		if slices.Contains(ids, u.ID) {
+			out = append(out, several{Rule: u, Search: search{u.Query}, Dangers: dangers(info, u.Tags.Add)})
+		}
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(rules, func(u mail.Rule) bool { return u.ID == id }) {
+			return nil, mail.Missing("One of these rules does not exist any more.")
+		}
+	}
+	return out, nil
+}
+
+// unchanged checks that the rules are still as they were on the page that the
+// form came from.
+func (r *request) unchanged(rules []several) error {
+	ids, was := r.PostForm["id"], r.PostForm["seen"]
+	for _, u := range rules {
+		if i := slices.Index(ids, u.ID); i < 0 || i >= len(was) || was[i] != u.Seen() {
+			return mail.Conflict("The rule “%s” was changed since. Nothing was done; start again.", u.Name)
+		}
+	}
+	return nil
+}
+
+// about says which rule an error is about.
+func about(u mail.Rule, err error) error {
+	e := mail.AsError(err)
+	return &mail.Error{Kind: e.Kind, Text: "The rule “" + u.Name + "”: " + e.Text}
+}
+
+// askSeveral shows rules before something is done with all of them.
+func (r *request) askSeveral(title string, tag bool, rules []several) error {
+	return r.show("several", title, struct {
+		Rules   []several
+		Tag     bool // existing mail, or else turn them on
+		Dangers bool
+	}{rules, tag, slices.ContainsFunc(rules, func(u several) bool { return len(u.Dangers) > 0 })})
+}
+
+func (r *request) turnRules() error {
+	on := r.PostFormValue("on") != "" // reads the form, too
+	rules, err := r.picked(r.PostForm["id"])
+	if err != nil {
+		return err
+	}
+	confirmed := r.PostForm.Get("confirmed") != ""
+	if confirmed {
+		if err := r.unchanged(rules); err != nil {
+			return err
+		}
+	}
+	// Some may be done already, in another tab.
+	rules = slices.DeleteFunc(rules, func(u several) bool { return u.On == on })
+	if on && !confirmed && slices.ContainsFunc(rules, func(u several) bool { return len(u.Dangers) > 0 }) {
+		if len(rules) == 1 {
+			return r.redirect("preview?" + ruleValues(rules[0].Rule, false).Encode())
+		}
+		return r.askSeveral("Turn on rules", false, rules)
+	}
+	for i, u := range rules {
+		u.On = on
+		if _, err := r.mail.SaveRule(r.Context(), r.who(), u.Rule, confirmed || !on); err != nil {
+			err := about(u.Rule, err)
+			if i > 0 {
+				err = &mail.Error{Kind: mail.AsError(err).Kind, Text: err.Error() + " Those before it were changed."}
+			}
+			return err
+		}
+	}
+	return r.redirect("rules")
+}
+
+// previewRules is about tagging existing mail with several rules.
+func (r *request) previewRules() error {
+	rules, err := r.picked(r.URL.Query()["id"])
+	if err != nil {
+		return err
+	}
+	if len(rules) == 1 {
+		return r.redirect("preview?" + ruleValues(rules[0].Rule, true).Encode())
+	}
+	if len(rules) > mail.MaxRequests {
+		return mail.Invalid("Select up to %d rules at once.", mail.MaxRequests)
+	}
+	for i := range rules {
+		u := &rules[i]
+		if u.Preview, err = r.mail.Preview(r.Context(), u.Query, u.Tags); err != nil {
+			return about(u.Rule, err)
+		}
+	}
+	return r.askSeveral("Tag existing mail", true, rules)
+}
+
+func (r *request) applyRules() error {
+	if err := r.ParseForm(); err != nil {
+		return mail.Invalid("The form cannot be read.")
+	}
+	rules, err := r.picked(r.PostForm["id"])
+	if err != nil {
+		return err
+	}
+	if err := r.unchanged(rules); err != nil {
+		return err
+	}
+	requests := make([]mail.Request, len(rules))
+	for n, u := range rules {
+		i := slices.Index(r.PostForm["id"], u.ID)
+		q := mail.Request{Query: u.Query, Tags: u.Tags, Confirmed: r.PostForm.Get("confirmed") != ""}
+		uuids, counts, revisions := r.PostForm["uuid"], r.PostForm["count"], r.PostForm["revision"]
+		if i >= min(len(uuids), len(counts), len(revisions)) {
+			return mail.Invalid("The form cannot be read.")
+		}
+		q.Preview.UUID = uuids[i]
+		if q.Preview.Count, err = strconv.Atoi(counts[i]); err == nil {
+			q.Preview.Revision, err = strconv.ParseUint(revisions[i], 10, 64)
+		}
+		if err != nil {
+			return mail.Invalid("The form cannot be read.")
+		}
+		requests[n] = q
+	}
+	if _, err := r.mail.ApplyAll(r.Context(), r.who(), requests); err != nil {
+		return err
+	}
+	return r.redirect("history")
+}
+
+// maxCombine leaves room in the query that compares the rules.
+const maxCombine = 30
+
+// combine makes one rule of several that do the same to different mail.
+func (r *request) combine(rules []several) (mail.Rule, error) {
+	var none mail.Rule
+	if len(rules) < 2 || len(rules) > maxCombine {
+		return none, mail.Invalid("Select 2 to %d rules to combine.", maxCombine)
+	}
+	same := func(a, b []string) bool {
+		return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
+	}
+	out := rules[0].Rule
+	queries := make([]mail.Query, len(rules))
+	named := false
+	for i, u := range rules {
+		switch {
+		case u.Broken != "":
+			return none, about(u.Rule, mail.Invalid("It cannot work now. %s", u.Broken))
+		case !same(u.Tags.Add, out.Tags.Add) || !same(u.Tags.Remove, out.Tags.Remove):
+			return none, mail.Invalid("Only rules with the same tags can be combined. “%s” and “%s” differ.", out.Name, u.Name)
+		case u.On != out.On:
+			return none, mail.Invalid("Some of these rules are on and some are off. Turn all of them on or off first.")
+		}
+		queries[i] = u.Query
+		if !named && u.Name != u.Search.name() { // someone chose it
+			out.Name, named = u.Name, true
+		}
+	}
+	var err error
+	if out.Query, err = mail.Combine(queries); err != nil {
+		return none, err
+	}
+	if !named {
+		out.Name = search{out.Query}.name()
+	}
+	return out, r.sameMail(out, queries)
+}
+
+// sameMail makes sure that a combined rule matches what the others do, in the
+// mail that is there. The texts of conditions are free, so how they read next
+// to each other is up to notmuch.
+func (r *request) sameMail(u mail.Rule, queries []mail.Query) error {
+	combined, err := u.Query.Expr()
+	if err != nil {
+		return err
+	}
+	more := slices.Clone(u.Query)
+	for _, q := range queries {
+		e, err := q.Expr()
+		if err != nil {
+			return err
+		}
+		more = append(more, mail.Term{Text: mail.Sexp(e), Not: true})
+	}
+	differ := []mail.Query{more}
+	for _, q := range queries {
+		differ = append(differ, append(slices.Clone(q), mail.Term{Text: mail.Sexp(combined), Not: true}))
+	}
+	for _, q := range differ {
+		p, err := r.mail.Preview(r.Context(), q, u.Tags)
+		if err != nil {
+			return err
+		}
+		if p.Count > 0 {
+			return mail.Invalid("These rules cannot be combined: together their conditions would match other mail than they do now.")
+		}
+	}
+	return nil
+}
+
+func (r *request) previewCombined() error {
+	rules, err := r.picked(r.URL.Query()["id"])
+	if err != nil {
+		return err
+	}
+	u, err := r.combine(rules)
+	if err != nil {
+		return err
+	}
+	p, err := r.mail.Preview(r.Context(), u.Query, u.Tags)
+	if err != nil {
+		return err
+	}
+	return r.show("combine", "Combine rules", struct {
+		mail.Rule
+		Search  search
+		Count   int
+		Rules   []several
+		Dangers []danger
+	}{u, search{u.Query}, p.Count, rules, rules[0].Dangers})
+}
+
+func (r *request) combineRules() error {
+	if err := r.ParseForm(); err != nil {
+		return mail.Invalid("The form cannot be read.")
+	}
+	rules, err := r.picked(r.PostForm["id"])
+	if err != nil {
+		return err
+	}
+	if err := r.unchanged(rules); err != nil {
+		return err
+	}
+	u, err := r.combine(rules)
+	if err != nil {
+		return err
+	}
+	if name := strings.TrimSpace(r.PostForm.Get("name")); name != "" {
+		u.Name = name
+	}
+	// It takes the place of the first. The others go last: if something fails
+	// before that, they are still there and do no harm.
+	if u, err = r.mail.SaveRule(r.Context(), r.who(), u, !u.On || r.PostForm.Get("confirmed") != ""); err != nil {
+		return err
+	}
+	for _, old := range rules[1:] {
+		if err := r.mail.DeleteRule(r.Context(), old.ID); err != nil {
+			e := mail.AsError(err)
+			return &mail.Error{Kind: e.Kind, Text: "The combined rule was saved, but “" + old.Name + "” is still there. " + e.Text}
+		}
+	}
+	return r.redirect("rules#rule-" + u.ID)
+}
+
+// dropTerm takes one condition out of a rule.
+func (r *request) dropTerm() error {
 	u, err := r.rule(r.PostFormValue("id"))
 	if err != nil {
 		return err
 	}
-	on := r.PostFormValue("on") != ""
-	if u.On == on { // done already, in another tab
-		return r.redirect("rules")
+	i := slices.Index(u.Query, mail.Term{Text: r.PostFormValue("term"), Not: r.PostFormValue("not") != ""})
+	if i < 0 { // done already, in another tab
+		return r.redirect("rules#rule-" + u.ID)
 	}
-	if u.On = on; on {
-		info, err := r.mail.Info(r.Context())
-		if err != nil {
-			return err
-		}
-		if len(dangers(info, u.Tags.Add)) > 0 { // has to be confirmed there
-			return r.redirect("preview?" + ruleValues(u, false).Encode())
-		}
+	if len(u.Query) == 1 {
+		return mail.Invalid("A rule needs a condition. Delete the rule instead.")
 	}
-	if _, err := r.mail.SaveRule(r.Context(), r.who(), u, !u.On); err != nil {
+	u.Query = search{u.Query}.Without(i).Query
+	info, err := r.mail.Info(r.Context())
+	if err != nil {
 		return err
 	}
-	return r.redirect("rules")
+	if u.On && len(dangers(info, u.Tags.Add)) > 0 { // it will match more, which has to be confirmed there
+		return r.redirect("preview?" + ruleValues(u, false).Encode())
+	}
+	if _, err := r.mail.SaveRule(r.Context(), r.who(), u, !u.On); err != nil {
+		return about(u, err)
+	}
+	return r.redirect("rules#rule-" + u.ID)
 }
 
 func (r *request) moveRule() error {

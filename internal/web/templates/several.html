@@ -1,0 +1,20 @@
+{{define "main"}}{{with .Data}}
+<h1>{{if .Tag}}Tag existing mail with {{else}}Turn on {{end}}{{len .Rules}} rules</h1>
+{{if .Tag}}<p class="sub">Each is counted on its own. A message that several match is tagged by each of them.</p>{{end}}
+<form class="change" method="post" action="{{if .Tag}}tag{{else}}turn{{end}}">
+{{if not .Tag}}<input type="hidden" name="on" value="1">{{end}}
+<ol class="rules">{{range .Rules}}
+<li><input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="seen" value="{{.Seen}}">
+{{- if $.Data.Tag}}<input type="hidden" name="uuid" value="{{.Preview.UUID}}"><input type="hidden" name="revision" value="{{.Preview.Revision}}"><input type="hidden" name="count" value="{{.Preview.Count}}">{{end}}
+<h2>{{.Name}}</h2>
+{{template "conditions" .Search}}
+<p class="effect">{{template "tags" .Tags}}</p>
+<p>{{if $.Data.Tag}}<strong>{{number .Preview.Count}} {{plural .Preview.Count "message" "messages"}}</strong> now{{else}}New mail that matches. {{number .Matches}} {{plural .Matches "message you have matches" "messages you have match"}}, and will not be changed.{{end}}</p>
+{{if .Dangers}}<div class="danger">{{range .Dangers}}<p><strong>{{.Tag}}</strong>: {{.Why}}</p>{{end}}</div>{{end}}
+</li>{{end}}</ol>
+{{if .Dangers}}<p><label class="check"><input type="checkbox" name="confirmed" value="1" required> I want this, also for the rules with a warning</label></p>{{end}}
+<button{{if .Dangers}} class="risky"{{end}}>{{if .Tag}}Tag with{{else}}Turn on{{end}} {{len .Rules}} rules</button>
+<a href="../rules">Cancel</a>
+{{if .Tag}}<p class="hint">Each rule becomes a change of its own in the history, and can be undone there.</p>{{end}}
+</form>
+{{end}}{{end}}
