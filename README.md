@@ -150,6 +150,10 @@ Naming any `--danger` or `--reserved` tag replaces the default. `local` also has
 `~/.local/state/notmuchui`. `archive` uses systemd's `$STATE_DIRECTORY`. All
 commands have `--help`.
 
+Before the command come `--version`, `--debug` (more logging, but never searches or
+mail), `--quiet` (only warnings and errors), and `--output-format`: `terminal`,
+`jsonl`, or `auto`, which is `terminal` on a terminal and `jsonl` otherwise.
+
 The state directory holds the rules, so back it up. Its history lists the IDs of
 messages that were changed.
 
@@ -212,12 +216,38 @@ Register `PUBLIC_URL/oidc/callback` as the callback with the OIDC provider.
 
 ## Development
 
-    make vet
-    make test
+The project is made from the template
+[golang-program](https://github.com/deweysasser/golang-program); see
+[README-TEMPLATE.md](README-TEMPLATE.md). To take in later changes to the template:
+
+    git remote add template https://github.com/deweysasser/golang-program
+    git pull template main
+
+| Command | |
+|---|---|
+| `make` | Build `./notmuchui` |
+| `make vet` | `go vet` |
+| `make test` | All tests, with the race detector |
+| `make dist` | A static binary and its checksum in `dist/` |
+| `make package` | A zip of the binary in `dist/`, as releases have |
+| `make image` | A container image, with notmuch in it |
+| `make hooks` | Install the pre-commit hooks: gofmt, vet, gosec, staticcheck, go-critic, and conventional commit messages |
+| `make tools` | Install staticcheck, go-critic and gosec |
+
+The version comes from `git describe`, through `utils/version.sh`. Commit
+messages follow [Conventional Commits](https://www.conventionalcommits.org/), and
+the changelog of a release is made from them.
 
 The tests make small archives of invented mail and run against each installed
 program, or against those named in `NOTMUCHUI_TEST_PROGRAMS`, separated by colons.
 `make test` fails if there is none.
+
+GitHub Actions run the checks, tests with notmuch, the build and an image on every
+push, and the tests on Linux and macOS for pull requests. A `v*` tag makes a
+release with binaries for Linux and macOS on amd64 and arm64, and the images
+`ghcr.io/deweysasser/notmuchui` `:TAG`, `:latest` and, for a tag without `-`,
+`:stable`. A tag with `-rc.` makes a draft prerelease. There is no Windows build:
+notmuchui needs Unix sockets and file locks.
 
 | Directory | |
 |---|---|
