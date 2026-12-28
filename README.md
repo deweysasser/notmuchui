@@ -161,6 +161,35 @@ the address that `local` prints goes to stdout.
 | `--log-format` | `LOG_FORMAT` | `console`, `json`, or `auto`: `console` on a terminal, `json` otherwise |
 | `--log-target` | `LOG_TARGET` | The JSON field names of a log system: `generic`, `datadog`, `ecs`, `gcp`, `loki`, `otel` or `victoria` |
 
+### Metrics
+
+Metrics are off unless a switch turns them on, and any number can be on at once:
+
+| Option | Environment | |
+|---|---|---|
+| `--statsd[=HOST[:PORT]]` | `STATSD_ADDR` | StatsD over UDP with DogStatsD tags; bare, `localhost:8125` |
+| `--prometheus[=[HOST:]PORT]` | `PROMETHEUS_LISTEN` | Serves `/metrics`; bare, on port 9464 of every interface |
+| `--otlp-metrics=URL` | `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` | OTLP over HTTP, such as `http://localhost:4318/v1/metrics` |
+| `--stats-prefix` | `STATS_PREFIX` | Before every name; `notmuchui` unless set |
+
+Each process records what it does: `web` the pages and its calls to the helpers,
+`archive` its notmuch runs and changes, and `local` all of them.
+
+| Metric | Kind | Tags |
+|---|---|---|
+| `http.requests` | counter | `route` (the page's pattern, such as `GET /a/{archive}/senders`), `status` |
+| `http.duration` | histogram, seconds | `route` |
+| `http.panics` | counter | `route` |
+| `rpc.calls` | counter | `op` (such as `apply`), `result`: `ok`, `stopped`, `failed`, or the kind of refusal |
+| `rpc.duration` | histogram, seconds | `op` |
+| `notmuch.runs` | counter | `command` (notmuch's, such as `search`), `result`: `ok`, `refused`, `stopped` or `failed` |
+| `notmuch.duration` | histogram, seconds | `command` |
+| `changes` | counter | `kind` (`change` or `undo`), `status` as it ended: `done`, `undone`, `failed` or `interrupted` |
+| `changes.messages` | counter | Messages whose tags a change set |
+
+Metrics never hold searches, addresses, tags, or who did what. Prometheus names have
+`_` for `.` and counters end in `_total`, as in `notmuchui_http_requests_total`.
+
 The state directory holds the rules, so back it up. Its history lists the IDs of
 messages that were changed.
 

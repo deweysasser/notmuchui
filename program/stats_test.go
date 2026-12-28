@@ -27,25 +27,27 @@ func statsdServer(t *testing.T) (addr string, next func() string) {
 	}
 }
 
+// A notmuch that cannot start is the quickest command to record a metric.
+func failingLocal(t *testing.T) []string {
+	return []string{"local", "--program", "/nonexistent/notmuch", "--state", t.TempDir()}
+}
+
 func TestMain_StatsD(t *testing.T) {
-	t.Skip("needs a command that records a metric")
 	addr, next := statsdServer(t)
-	code, stdout, _ := runMain(t, "--statsd="+addr, "hello")
-	assert.Equal(t, ExitOK, code)
-	assert.Equal(t, "Hello, world!\n", stdout)
+	code, _, _ := runMain(t, append([]string{"--statsd=" + addr}, failingLocal(t)...)...)
+	assert.Equal(t, ExitError, code)
 	// The prefix defaults to the program name (the test binary's, here); Main
 	// flushes before returning.
-	assert.Equal(t, filepath.Base(os.Args[0])+".greetings:1|c", next())
+	assert.Contains(t, next(), filepath.Base(os.Args[0])+".notmuch.runs:1|c|#command:--version,result:failed")
 }
 
 func TestMain_StatsEnvironment(t *testing.T) {
-	t.Skip("needs a command that records a metric")
 	addr, next := statsdServer(t)
 	t.Setenv("STATSD_ADDR", addr)
 	t.Setenv("STATS_PREFIX", "svc")
-	code, _, _ := runMain(t, "hello")
-	assert.Equal(t, ExitOK, code)
-	assert.Equal(t, "svc.greetings:1|c", next())
+	code, _, _ := runMain(t, failingLocal(t)...)
+	assert.Equal(t, ExitError, code)
+	assert.Contains(t, next(), "svc.notmuch.runs:1|c|#command:--version,result:failed")
 }
 
 func TestMain_StatsStartFailure(t *testing.T) {

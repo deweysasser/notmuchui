@@ -18,6 +18,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/deweysasser/notmuchui/internal/mail"
+	"github.com/deweysasser/notmuchui/stats"
 )
 
 const (
@@ -156,7 +157,28 @@ func NewClient(socket string) *Client {
 	}}}
 }
 
+// call asks the helper for op. It counts and times the calls by op and how
+// they ended.
 func call[T any](ctx context.Context, c *Client, op string, p params) (T, error) {
+	start := time.Now()
+	out, err := ask[T](ctx, c, op, p)
+	result := "ok"
+	var known *mail.Error
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		result = "stopped"
+	case errors.As(err, &known):
+		result = string(known.Kind)
+	default:
+		result = "failed"
+	}
+	stats.Count("rpc.calls", 1, stats.T("op", op), stats.T("result", result))
+	stats.Since("rpc.duration", start, stats.T("op", op))
+	return out, err
+}
+
+func ask[T any](ctx context.Context, c *Client, op string, p params) (T, error) {
 	var out T
 	body, err := json.Marshal(p)
 	if err != nil {

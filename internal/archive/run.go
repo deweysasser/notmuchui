@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/deweysasser/notmuchui/internal/mail"
+	"github.com/deweysasser/notmuchui/stats"
 )
 
 const (
@@ -24,7 +25,27 @@ const (
 
 // run starts notmuch, without a shell, and returns what it prints. partial
 // accepts output that came with a failure, as when one of the files is gone.
+// It counts and times the runs by notmuch's command, which holds no query.
 func (a *Archive) run(ctx context.Context, stdin []byte, partial bool, args ...string) ([]byte, error) {
+	start := time.Now()
+	out, err := a.notmuch(ctx, stdin, partial, args...)
+	result := "ok"
+	var known *mail.Error
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		result = "stopped"
+	case errors.As(err, &known) && known.Kind == mail.KindInvalid:
+		result = "refused"
+	default:
+		result = "failed"
+	}
+	stats.Count("notmuch.runs", 1, stats.T("command", args[0]), stats.T("result", result))
+	stats.Since("notmuch.duration", start, stats.T("command", args[0]))
+	return out, err
+}
+
+func (a *Archive) notmuch(ctx context.Context, stdin []byte, partial bool, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, a.cfg.Program, args...) // #nosec G204 -- the program is the operator's; no shell
 	cmd.Env = os.Environ()
 	if a.cfg.NotmuchConfig != "" {
