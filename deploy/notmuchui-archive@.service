@@ -29,6 +29,9 @@ ProtectSystem=strict
 ProtectHome=read-only
 PrivateTmp=yes
 PrivateDevices=yes
+# No network. For metrics (--statsd, --prometheus, --otlp-metrics), override this
+# and RestrictAddressFamilies in a drop-in: PrivateNetwork=no and
+# RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6.
 PrivateNetwork=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes

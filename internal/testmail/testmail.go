@@ -2,12 +2,17 @@
 package testmail
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/deweysasser/notmuchui/stats"
 )
 
 // Home is an archive with its own configuration.
@@ -22,6 +27,17 @@ type Home struct {
 // Each runs f with every program in NOTMUCHUI_TEST_PROGRAMS (paths separated
 // by colons), or else with those of notmuch and notmuchmore that are installed.
 func Each(t *testing.T, f func(*testing.T, string)) {
+	for _, p := range programs(t) {
+		t.Run(filepath.Base(p), func(t *testing.T) { t.Parallel(); f(t, p) })
+	}
+}
+
+// Program returns the first program that Each would use, for a test that must
+// not run in parallel.
+func Program(t *testing.T) string { return programs(t)[0] }
+
+func programs(t *testing.T) []string {
+	t.Helper()
 	programs := filepath.SplitList(os.Getenv("NOTMUCHUI_TEST_PROGRAMS"))
 	if len(programs) == 0 {
 		for _, name := range []string{"notmuch", "notmuchmore"} {
@@ -36,8 +52,40 @@ func Each(t *testing.T, f func(*testing.T, string)) {
 		}
 		t.Skip("neither notmuch nor notmuchmore is installed")
 	}
-	for _, p := range programs {
-		t.Run(filepath.Base(p), func(t *testing.T) { t.Parallel(); f(t, p) })
+	return programs
+}
+
+// Stats sends metrics, with the prefix "t", to StatsD on a local port for the
+// rest of the test, which must not run in parallel with others that record
+// metrics. The function it returns stops them and gives every line sent.
+func Stats(t *testing.T) func() []string {
+	t.Helper()
+	t.Setenv("NOTMUCHUI_TEST_STATS", "1") // panics if the test is parallel
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	r, err := stats.Start(t.Context(), stats.Config{Prefix: "t", StatsD: conn.LocalAddr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = r.Close(context.Background()) })
+	return func() []string {
+		t.Helper()
+		if err := r.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		buf := make([]byte, 65536)
+		for {
+			_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			n, _, err := conn.ReadFrom(buf)
+			if err != nil {
+				return lines
+			}
+			lines = append(lines, strings.Split(string(buf[:n]), "\n")...)
+		}
 	}
 }
 

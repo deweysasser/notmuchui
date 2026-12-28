@@ -4,6 +4,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/cipher"
 	"embed"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"net/url"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 
 	"github.com/deweysasser/notmuchui/internal/mail"
 	"github.com/deweysasser/notmuchui/internal/rpc"
+	"github.com/deweysasser/notmuchui/stats"
 )
 
 //go:embed templates/*.html
@@ -182,14 +185,19 @@ func (s *Site) outer(next http.Handler) http.Handler {
 		r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 		rec := &recorder{ResponseWriter: w}
 		defer func() {
+			route := cmp.Or(r.Pattern, "none") // the pattern, as the address holds the search
 			if p := recover(); p != nil {
+				stats.Count("http.panics", 1, stats.T("route", route))
 				s.log.Error().Str("route", r.Pattern).Bytes("stack", debug.Stack()).Msg("panic")
 				if rec.status == 0 {
 					s.fail(rec, r, http.StatusInternalServerError, "Something went wrong here.")
 				}
 			}
+			status := cmp.Or(rec.status, http.StatusOK) // what net/http sends when nothing was written
+			stats.Count("http.requests", 1, stats.T("route", route), stats.T("status", strconv.Itoa(status)))
+			stats.Since("http.duration", start, stats.T("route", route))
 			if r.Pattern != "GET /healthz" {
-				s.log.Info().Str("route", r.Pattern).Int("status", rec.status).Dur("took", time.Since(start)).Send()
+				s.log.Info().Str("route", r.Pattern).Int("status", status).Dur("took", time.Since(start)).Send()
 			}
 		}()
 		next.ServeHTTP(rec, r)

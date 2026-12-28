@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/alecthomas/kong"
 	"github.com/rs/zerolog"
 	"gopkg.in/yaml.v3"
 
@@ -53,7 +54,8 @@ type Local struct {
 	State string `help:"Where to keep rules and changes. Default: $XDG_STATE_HOME/notmuchui or ~/.local/state/notmuchui." type:"path"`
 }
 
-func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
+func (l Local) Run(ctx context.Context, kctx *kong.Context) error {
+	log := *zerolog.Ctx(ctx)
 	if l.State == "" {
 		base := os.Getenv("XDG_STATE_HOME")
 		if base == "" {
@@ -87,10 +89,10 @@ func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
 	if err != nil {
 		return err
 	}
-	fmt.Printf("Open %s/login?token=%s\nThis address gives access to your mail. Stop with Ctrl-C.\n", address, token)
+	_, _ = fmt.Fprintf(kctx.Stdout, "Open %s/login?token=%s\nThis address gives access to your mail. Stop with Ctrl-C.\n", address, token)
 	said := make(chan struct{})
 	context.AfterFunc(ctx, func() {
-		fmt.Fprintln(os.Stderr, "\nStopping. This can take some seconds. A change that is under way can be undone later.")
+		_, _ = fmt.Fprintln(kctx.Stderr, "\nStopping. This can take some seconds. A change that is under way can be undone later.")
 		close(said)
 	})
 	err = serve(ctx, listener, site)
@@ -98,9 +100,9 @@ func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
 	err = errors.Join(err, a.Close())
 	if ctx.Err() != nil {
 		<-said
-		fmt.Fprintln(os.Stderr, "Stopped.")
+		_, _ = fmt.Fprintln(kctx.Stderr, "Stopped.")
 		if os.Getenv("SSH_CONNECTION") != "" {
-			fmt.Fprintln(os.Stderr, "If ssh does not end, the browser still uses its tunnel: close the page or press Ctrl-C again.")
+			_, _ = fmt.Fprintln(kctx.Stderr, "If ssh does not end, the browser still uses its tunnel: close the page or press Ctrl-C again.")
 		}
 	}
 	return err
@@ -117,7 +119,8 @@ type Archive struct {
 	State  string `help:"Where to keep rules and changes." env:"STATE_DIRECTORY" required:"" type:"path"`
 }
 
-func (a Archive) Run(ctx context.Context, log zerolog.Logger) error {
+func (a Archive) Run(ctx context.Context) error {
+	log := *zerolog.Ctx(ctx)
 	listener, err := a.listen()
 	if err != nil {
 		return err
@@ -231,7 +234,8 @@ func (c Web) read() (string, web.Config, error) {
 	return in.Listen, out, nil
 }
 
-func (c Web) Run(ctx context.Context, log zerolog.Logger) error {
+func (c Web) Run(ctx context.Context) error {
+	log := *zerolog.Ctx(ctx)
 	address, cfg, err := c.read()
 	if err != nil {
 		return err

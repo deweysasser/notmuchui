@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/deweysasser/notmuchui/internal/mail"
+	"github.com/deweysasser/notmuchui/stats"
 )
 
 const (
@@ -49,7 +50,12 @@ func (a *Archive) loadChanges() error {
 			continue
 		}
 		if c.Busy() {
+			kind := "change"
+			if c.Status == mail.Undoing {
+				kind = "undo"
+			}
 			interrupted(&c)
+			stats.Count("changes", 1, stats.T("kind", kind), stats.T("status", string(c.Status)))
 			if err := saveJSON(f, c); err != nil {
 				return err
 			}
@@ -198,6 +204,7 @@ func (a *Archive) finish(id string, f func(context.Context) error, end mail.Stat
 	if err != nil && !errors.As(err, &known) && !a.stopping() {
 		a.log.Error().Err(err).Str("change", id).Msg("change failed")
 	}
+	var status mail.Status
 	err = a.update(id, func(c *mail.Change) {
 		switch {
 		case err == nil:
@@ -207,7 +214,15 @@ func (a *Archive) finish(id string, f func(context.Context) error, end mail.Stat
 		default:
 			c.Status, c.Error = mail.Failed, mail.AsError(err).Text
 		}
+		status = c.Status
 	})
+	kind := "change"
+	if end == mail.Undone {
+		kind = "undo"
+	}
+	if status != "" {
+		stats.Count("changes", 1, stats.T("kind", kind), stats.T("status", string(status)))
+	}
 	if err != nil {
 		a.log.Error().Err(err).Str("change", id).Msg("cannot store the state of a change")
 	}
@@ -315,6 +330,7 @@ func (a *Archive) apply(ctx context.Context, c mail.Change, matched []string) er
 			if err := a.tag(ctx, t, false); err != nil {
 				return err
 			}
+			stats.Count("changes.messages", int64(n))
 		}
 		if err := a.update(c.ID, func(c *mail.Change) { c.Finished += len(step) }); err != nil {
 			return err

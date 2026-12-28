@@ -13,11 +13,13 @@ import (
 	"net"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"time"
 
 	"github.com/rs/zerolog"
 
 	"github.com/deweysasser/notmuchui/internal/mail"
+	"github.com/deweysasser/notmuchui/stats"
 )
 
 const (
@@ -78,6 +80,14 @@ func Handler(s mail.Service, log zerolog.Logger) http.Handler {
 	for name, op := range operations {
 		mux.HandleFunc("POST /v1/"+name, func(w http.ResponseWriter, r *http.Request) {
 			start := time.Now()
+			defer func() {
+				if p := recover(); p != nil {
+					// Logged here, as net/http would log it only at the level of
+					// the standard logger, and the web server sees only a failed call.
+					log.Error().Str("op", name).Bytes("stack", debug.Stack()).Msg("panic")
+					http.Error(w, "", http.StatusInternalServerError)
+				}
+			}()
 			w.Header().Set(buildHeader, build)
 			var p params
 			d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRequest))
@@ -156,7 +166,28 @@ func NewClient(socket string) *Client {
 	}}}
 }
 
+// call asks the helper for op. It counts and times the calls by op and how
+// they ended.
 func call[T any](ctx context.Context, c *Client, op string, p params) (T, error) {
+	start := time.Now()
+	out, err := ask[T](ctx, c, op, p)
+	result := "ok"
+	var known *mail.Error
+	switch {
+	case err == nil:
+	case ctx.Err() != nil:
+		result = "stopped"
+	case errors.As(err, &known) && slices.Contains([]mail.Kind{mail.KindInvalid, mail.KindConflict, mail.KindMissing}, known.Kind):
+		result = string(known.Kind) // only refusals this program knows: the helper's answer is not trusted
+	default:
+		result = "failed"
+	}
+	stats.Count("rpc.calls", 1, stats.T("op", op), stats.T("result", result))
+	stats.Since("rpc.duration", start, stats.T("op", op))
+	return out, err
+}
+
+func ask[T any](ctx context.Context, c *Client, op string, p params) (T, error) {
 	var out T
 	body, err := json.Marshal(p)
 	if err != nil {

@@ -1,89 +1,89 @@
 package program
 
 import (
+	"context"
 	"fmt"
 	"io"
-	"os"
-	"runtime"
 
 	"github.com/alecthomas/kong"
-	"github.com/mattn/go-colorable"
-	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 )
 
-var exitFunc = os.Exit
-
-// Options is the structure of program options
+// Options is the root of the command line.
+//
+// Add commands as fields tagged `cmd:""`, each with its own Run method. Don't give
+// Options a Run method: kong runs every Run from the selected command up to the root.
 type Options struct {
-	Version VersionFlag `help:"Show program version"`
-	// VersionCmd VersionCmd `name:"version" cmd:"" help:"show program version"`
+	LoggingOptions `embed:""`
+	StatsOptions   `embed:""`
 
-	Debug        bool   `group:"Info" help:"Show debugging information. Never logs searches or mail."`
-	OutputFormat string `group:"Info" enum:"auto,jsonl,terminal" default:"auto" help:"How to show program output (auto|terminal|jsonl)"`
-	Quiet        bool   `group:"Info" help:"Be less verbose than usual"`
+	Version kong.VersionFlag `help:"Show program version and exit."`
 
 	Local   Local   `cmd:"" help:"Try it: one archive, for you alone, on this machine."`
 	Web     Web     `cmd:"" help:"Run the web server, with sign-in through OIDC."`
 	Archive Archive `cmd:"" help:"Run the helper of one archive."`
 }
 
-// Parse calls the CLI parsing routines
-func (program *Options) Parse(args []string) (*kong.Context, error) {
-	parser, err := kong.New(program,
-		kong.ShortUsageOnError(),
+// Exit codes follow Unix conventions. main adds 128+N when stopped by signal N.
+const (
+	ExitOK    = 0 // success
+	ExitError = 1 // the command failed
+	ExitUsage = 2 // the command line was invalid
+)
+
+// exitCode carries kong's requested exit status out of the parser; see Main.
+type exitCode int
+
+// Main parses args and runs the selected command, returning the process exit code.
+//
+// Program output goes to stdout, logs to stderr. ctx is passed to commands, so
+// cancelling it (main does so on SIGINT/SIGTERM) asks them to stop.
+func Main(ctx context.Context, args []string, stdout, stderr io.Writer) (code int) {
+	// kong calls Exit for --help, --version and parse errors, then carries on parsing
+	// if Exit returns. Unwind to here instead, so Main never calls os.Exit itself.
+	defer func() {
+		if r := recover(); r != nil {
+			c, ok := r.(exitCode)
+			if !ok {
+				panic(r)
+			}
+			code = int(c)
+		}
+	}()
+
+	var options Options
+	parser := kong.Must(&options,
 		kong.Description("Sort mail in a notmuch archive by sender and subject, with tags."),
+		kong.Vars{"version": version()},
+		statsVars,
+		kong.Writers(stdout, stderr),
+		kong.Exit(func(c int) { panic(exitCode(c)) }),
 	)
 
+	kctx, err := parser.Parse(args)
 	if err != nil {
-		fmt.Println(err)
-		return nil, err
+		// Report on stderr only; kong's FatalIfErrorf would print usage to stdout.
+		parser.Errorf("%s", err)
+		_, _ = fmt.Fprintf(stderr, "Run '%s --help' for usage.\n", parser.Model.Name)
+		return ExitUsage
 	}
 
-	return parser.Parse(args)
-}
+	// Logging is configured by LoggingOptions.AfterApply during Parse.
+	ctx = log.Logger.WithContext(ctx)
+	kctx.BindTo(ctx, (*context.Context)(nil))
 
-// AfterApply runs after the options are parsed but before anything runs
-func (program *Options) AfterApply() error {
-	program.initLogging()
-	return nil
-}
+	log.Debug().Str("version", version()).Str("command", kctx.Command()).Msg("Starting")
 
-func (program *Options) initLogging() {
-	switch {
-	case program.Debug:
-		zerolog.SetGlobalLevel(zerolog.DebugLevel)
-	case program.Quiet:
-		zerolog.SetGlobalLevel(zerolog.WarnLevel)
-	default:
-		zerolog.SetGlobalLevel(zerolog.InfoLevel)
+	stopStats, err := options.startStats(ctx, parser.Model.Name)
+	if err != nil {
+		log.Error().Err(err).Msg("Starting metrics failed")
+		return ExitError
 	}
+	defer stopStats()
 
-	var out io.Writer = os.Stdout
-
-	if os.Getenv("TERM") == "" && runtime.GOOS == "windows" {
-		out = colorable.NewColorableStdout()
+	if err := kctx.Run(); err != nil {
+		log.Error().Err(err).Msg("Program failed")
+		return ExitError
 	}
-
-	if program.OutputFormat == "terminal" ||
-		(program.OutputFormat == "auto" && isTerminal(os.Stdout)) {
-		log.Logger = log.Output(zerolog.ConsoleWriter{Out: out})
-	} else {
-		log.Logger = log.Output(out)
-	}
-
-	log.Logger.Debug().
-		Str("version", Version).
-		Str("program", os.Args[0]).
-		Msg("Starting")
-}
-
-// isTerminal returns true if the file given points to a character device (i.e. a terminal)
-func isTerminal(file *os.File) bool {
-	if fileInfo, err := file.Stat(); err != nil {
-		log.Err(err).Msg("Error running stat")
-		return false
-	} else {
-		return (fileInfo.Mode() & os.ModeCharDevice) != 0
-	}
+	return ExitOK
 }

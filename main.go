@@ -2,51 +2,47 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"github.com/deweysasser/notmuchui/program"
-	"github.com/rs/zerolog/log"
 )
 
 func main() {
-	os.Exit(run())
+	ctx, cancel := context.WithCancelCause(context.Background())
+
+	// The first SIGINT/SIGTERM cancels the context so commands can clean up.
+	// Handling is then reset, so a second signal kills the process.
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		sig := <-signals
+		signal.Reset(os.Interrupt, syscall.SIGTERM)
+		cancel(signalError{sig})
+	}()
+
+	code := program.Main(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	status := exitStatus(context.Cause(ctx), code)
+	cancel(nil) // os.Exit skips defers
+	os.Exit(status)
 }
 
-// run returns the exit code, so that its deferred calls run before os.Exit.
-func run() int {
-	var options program.Options
+// signalError records which signal cancelled the context.
+type signalError struct{ sig os.Signal }
 
-	kongContext, err := options.Parse(os.Args[1:])
+func (e signalError) Error() string { return "received " + e.sig.String() }
 
-	if err != nil {
-		fmt.Println(err)
-		return 1
+// exitStatus reports 128+N, the Unix convention, when signal N interrupted a
+// failing command. A command that finished successfully despite the signal keeps 0.
+func exitStatus(cause error, code int) int {
+	var se signalError
+	if code == program.ExitOK || !errors.As(cause, &se) {
+		return code
 	}
-
-	// Put the default logger in the background context so that it's available everywhere
-	ctx := log.Logger.WithContext(context.Background())
-
-	// Ctrl-C or SIGTERM ends the context, and the program finishes what is under way; a second Ctrl-C ends it at once
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	context.AfterFunc(ctx, stop)
-
-	// Make sure the background context is accessible everywhere
-	kongContext.BindTo(ctx, (*context.Context)(nil))
-
-	// And make sure it's a binding as well
-	kongContext.Bind(log.Logger)
-
-	// And just in case anyone needs access to the full program options, bind those too
-	kongContext.Bind(options)
-
-	// This ends up calling options.Run()
-	if err := kongContext.Run(&options); err != nil {
-		log.Err(err).Msg("Program failed")
-		return 1
+	if n, ok := se.sig.(syscall.Signal); ok {
+		return 128 + int(n)
 	}
-	return 0
+	return code
 }
