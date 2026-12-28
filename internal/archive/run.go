@@ -33,6 +33,8 @@ func (a *Archive) run(ctx context.Context, stdin []byte, partial bool, args ...s
 	var known *mail.Error
 	switch {
 	case err == nil:
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		result = "timeout"
 	case ctx.Err() != nil:
 		result = "stopped"
 	case errors.As(err, &known) && known.Kind == mail.KindInvalid:
@@ -89,6 +91,10 @@ func (a *Archive) notmuch(ctx context.Context, stdin []byte, partial bool, args 
 		var exit *exec.ExitError
 		if !errors.As(err, &exit) {
 			return nil, err
+		}
+		if exit.ExitCode() < 0 { // killed by a signal: it crashed, it did not refuse
+			a.log.Error().Str("command", args[0]).Str("state", exit.String()).Msg("notmuch was killed")
+			return nil, mail.Internal("The notmuch program stopped unexpectedly.")
 		}
 		text := strings.TrimSpace(stderr.String())
 		if text == "" {

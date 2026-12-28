@@ -63,9 +63,11 @@ func TestMain_LogsAreJSONOnStderr(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(stderr), "\n")
 	require.Len(t, lines, 3) // the archive logs why notmuch did not start, too
 
-	var starting, failed map[string]any
+	var starting, command, failed map[string]any
 	require.NoError(t, json.Unmarshal([]byte(lines[0]), &starting))
+	require.NoError(t, json.Unmarshal([]byte(lines[1]), &command))
 	require.NoError(t, json.Unmarshal([]byte(lines[2]), &failed))
+	assert.Equal(t, "cannot start notmuch", command["message"], "the command logs through the context logger")
 
 	assert.Equal(t, "Starting", starting["message"])
 	assert.Equal(t, "unknown", starting["version"])

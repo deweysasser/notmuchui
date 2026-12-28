@@ -1,10 +1,12 @@
 package web
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/deweysasser/notmuchui/internal/mail"
 	"github.com/deweysasser/notmuchui/internal/testmail"
 )
 
@@ -33,6 +35,29 @@ func TestRequestMetrics(t *testing.T) {
 	for _, l := range lines {
 		if strings.Contains(l, "secret") {
 			t.Error("a search in a metric:", l)
+		}
+	}
+}
+
+type panicMail struct{ noMail }
+
+func (panicMail) Summary(context.Context) (mail.Summary, error) { panic("broken") }
+
+// A panic is counted, and so is the page it ends with.
+func TestPanicMetrics(t *testing.T) {
+	sent := testmail.Stats(t)
+	s := newSite(t, panicMail{}, noMail{})
+	c := s.signedIn("al", "a")
+	if status, _ := s.get(c, "/a/a/"); status != 500 {
+		t.Error(status)
+	}
+	lines := sent()
+	for _, want := range []string{
+		"t.http.panics:1|c|#route:GET_/a/{archive}/{$}",
+		"t.http.requests:1|c|#route:GET_/a/{archive}/{$},status:500",
+	} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("no %s in\n%q", want, lines)
 		}
 	}
 }

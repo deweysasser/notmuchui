@@ -193,10 +193,11 @@ func (s *Site) outer(next http.Handler) http.Handler {
 					s.fail(rec, r, http.StatusInternalServerError, "Something went wrong here.")
 				}
 			}
-			stats.Count("http.requests", 1, stats.T("route", route), stats.T("status", strconv.Itoa(cmp.Or(rec.status, http.StatusOK))))
+			status := cmp.Or(rec.status, http.StatusOK) // what net/http sends when nothing was written
+			stats.Count("http.requests", 1, stats.T("route", route), stats.T("status", strconv.Itoa(status)))
 			stats.Since("http.duration", start, stats.T("route", route))
 			if r.Pattern != "GET /healthz" {
-				s.log.Info().Str("route", r.Pattern).Int("status", rec.status).Dur("took", time.Since(start)).Send()
+				s.log.Info().Str("route", r.Pattern).Int("status", status).Dur("took", time.Since(start)).Send()
 			}
 		}()
 		next.ServeHTTP(rec, r)

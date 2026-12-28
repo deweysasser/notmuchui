@@ -50,7 +50,12 @@ func (a *Archive) loadChanges() error {
 			continue
 		}
 		if c.Busy() {
+			kind := "change"
+			if c.Status == mail.Undoing {
+				kind = "undo"
+			}
 			interrupted(&c)
+			stats.Count("changes", 1, stats.T("kind", kind), stats.T("status", string(c.Status)))
 			if err := saveJSON(f, c); err != nil {
 				return err
 			}

@@ -55,12 +55,14 @@ func TestMain_StatsStartFailure(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = busy.Close() })
 
-	code, stdout, stderr := runMain(t, "--prometheus="+busy.Addr().String(), "--log-format", "json", "local")
+	// The command would fail at once, and print nothing, had it run.
+	code, stdout, stderr := runMain(t, append([]string{"--prometheus=" + busy.Addr().String(), "--log-format", "json"}, failingLocal(t)...)...)
 	assert.Equal(t, ExitError, code)
 	assert.Empty(t, stdout, "the command doesn't run")
 	assert.Contains(t, stderr, "Starting metrics failed")
+	assert.NotContains(t, stderr, "cannot start notmuch", "the command doesn't run")
 
-	code, _, stderr = runMain(t, "--otlp-metrics=localhost:4318", "local")
+	code, _, stderr = runMain(t, append([]string{"--otlp-metrics=localhost:4318"}, failingLocal(t)...)...)
 	assert.Equal(t, ExitError, code)
 	assert.Contains(t, stderr, "not an http(s) URL")
 }

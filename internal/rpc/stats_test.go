@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"net"
 	"net/http"
 	"os"
@@ -61,6 +62,26 @@ func TestMetrics(t *testing.T) {
 	for _, l := range lines {
 		if strings.Contains(l, "shop") || strings.Contains(l, "receipts") {
 			t.Error("a search or tag in a metric:", l)
+		}
+	}
+}
+
+// Calls that get no answer are counted too, without the helper.
+func TestCallMetrics(t *testing.T) {
+	sent := testmail.Stats(t)
+	s := NewClient(t.TempDir() + "/none")
+	if _, err := s.Info(t.Context()); kind(err) != mail.KindInternal {
+		t.Error(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := s.Info(ctx); err == nil {
+		t.Error("answered when stopped")
+	}
+	lines := sent()
+	for _, want := range []string{"t.rpc.calls:1|c|#op:info,result:failed", "t.rpc.calls:1|c|#op:info,result:stopped"} {
+		if !slices.Contains(lines, want) {
+			t.Errorf("no %s in\n%s", want, strings.Join(lines, "\n"))
 		}
 	}
 }

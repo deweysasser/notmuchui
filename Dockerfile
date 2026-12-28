@@ -16,7 +16,7 @@ RUN CGO_ENABLED=0 GOBIN=/output make install VERSION="$VERSION"
 
 FROM debian:trixie-slim
 ARG PROGRAM=nothing
-RUN apt-get update && apt-get install -y --no-install-recommends notmuch && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends notmuch ca-certificates && rm -rf /var/lib/apt/lists/*
 
 COPY --from=builder /output/${PROGRAM} /
 USER 1000

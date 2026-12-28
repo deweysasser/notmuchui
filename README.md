@@ -173,18 +173,27 @@ Metrics are off unless a switch turns them on, and any number can be on at once:
 | `--stats-prefix` | `STATS_PREFIX` | Before every name; `notmuchui` unless set |
 
 Each process records what it does: `web` the pages and its calls to the helpers,
-`archive` its notmuch runs and changes, and `local` all of them.
+`archive` its notmuch runs and changes, and `local` all but the calls, as it has no
+helper.
+
+`/metrics` has no sign-in. Bare, or with a port alone, `--prometheus` listens on every
+interface, also under `local`; `--prometheus=127.0.0.1:9464` keeps it on this machine.
+It shows when pages are used and changes made, but no mail, search or person.
+
+The shipped unit for `archive` has no network (`PrivateNetwork=yes`,
+`RestrictAddressFamilies=AF_UNIX`), so a helper with a metrics switch fails to start
+there. To have its metrics, override both in a drop-in, as its comments say.
 
 | Metric | Kind | Tags |
 |---|---|---|
 | `http.requests` | counter | `route` (the page's pattern, such as `GET /a/{archive}/senders`), `status` |
 | `http.duration` | histogram, seconds | `route` |
 | `http.panics` | counter | `route` |
-| `rpc.calls` | counter | `op` (such as `apply`), `result`: `ok`, `stopped`, `failed`, or the kind of refusal |
+| `rpc.calls` | counter | `op` (such as `apply`), `result`: `ok`, `stopped`, `failed` (also when the helper does not answer), or a refusal: `invalid`, `conflict` or `missing` |
 | `rpc.duration` | histogram, seconds | `op` |
-| `notmuch.runs` | counter | `command` (notmuch's, such as `search`), `result`: `ok`, `refused`, `stopped` or `failed` |
+| `notmuch.runs` | counter | `command` (notmuch's, such as `search`), `result`: `ok`, `refused` (notmuch said no), `timeout`, `stopped` or `failed` (also when it crashed) |
 | `notmuch.duration` | histogram, seconds | `command` |
-| `changes` | counter | `kind` (`change` or `undo`), `status` as it ended: `done`, `undone`, `failed` or `interrupted` |
+| `changes` | counter | `kind` (`change` or `undo`), `status` as it ended: `done`, `undone`, `failed` or `interrupted` (counted at the next start, after a crash) |
 | `changes.messages` | counter | Messages whose tags a change set |
 
 Metrics never hold searches, addresses, tags, or who did what. Prometheus names have

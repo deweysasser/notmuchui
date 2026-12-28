@@ -60,6 +60,7 @@ func programs(t *testing.T) []string {
 // metrics. The function it returns stops them and gives every line sent.
 func Stats(t *testing.T) func() []string {
 	t.Helper()
+	t.Setenv("NOTMUCHUI_TEST_STATS", "1") // panics if the test is parallel
 	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
