@@ -25,7 +25,7 @@ const (
 // run starts notmuch, without a shell, and returns what it prints. partial
 // accepts output that came with a failure, as when one of the files is gone.
 func (a *Archive) run(ctx context.Context, stdin []byte, partial bool, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, a.cfg.Program, args...)
+	cmd := exec.CommandContext(ctx, a.cfg.Program, args...) // #nosec G204 -- the program is the operator's; no shell
 	cmd.Env = os.Environ()
 	if a.cfg.NotmuchConfig != "" {
 		cmd.Env = append(cmd.Env, "NOTMUCH_CONFIG="+a.cfg.NotmuchConfig)

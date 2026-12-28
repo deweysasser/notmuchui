@@ -57,7 +57,8 @@ func (s *Site) sealLogin(l login) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return base64.RawURLEncoding.EncodeToString(s.seal.Seal(nil, nil, plain, nil)), nil
+	// The nonce is nil because NewGCMWithRandomNonce makes a random one for each seal.
+	return base64.RawURLEncoding.EncodeToString(s.seal.Seal(nil, nil, plain, nil)), nil // #nosec G407 -- the AEAD adds a random nonce
 }
 
 func (s *Site) openLogin(cookie string) (login, bool) {

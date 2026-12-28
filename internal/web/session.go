@@ -106,7 +106,8 @@ func (s *Site) setCookie(w http.ResponseWriter, name, value string, life time.Du
 	if value == "" {
 		age = -1
 	}
-	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: s.cookiePath, MaxAge: age,
+	// Secure is off only when the site is served over plain HTTP, on localhost.
+	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: s.cookiePath, MaxAge: age, // #nosec G124 -- Secure follows the scheme
 		Secure: s.secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 
@@ -128,7 +129,7 @@ func (s *Site) setSenders(w http.ResponseWriter, a Archive, search string) {
 	if search == "" || len(search) > 3500 { // browsers refuse more than 4096 bytes in all
 		search, age = "", -1
 	}
-	http.SetCookie(w, &http.Cookie{Name: sendersCookie, Value: search, Path: "/a/" + url.PathEscape(a.Name) + "/senders", MaxAge: age,
+	http.SetCookie(w, &http.Cookie{Name: sendersCookie, Value: search, Path: "/a/" + url.PathEscape(a.Name) + "/senders", MaxAge: age, // #nosec G124 -- Secure follows the scheme
 		Secure: s.secure, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 
