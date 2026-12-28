@@ -53,7 +53,8 @@ type Local struct {
 	State string `help:"Where to keep rules and changes. Default: $XDG_STATE_HOME/notmuchui or ~/.local/state/notmuchui." type:"path"`
 }
 
-func (l Local) Run(ctx context.Context, log zerolog.Logger) error {
+func (l Local) Run(ctx context.Context) error {
+	log := *zerolog.Ctx(ctx)
 	if l.State == "" {
 		base := os.Getenv("XDG_STATE_HOME")
 		if base == "" {
@@ -117,7 +118,8 @@ type Archive struct {
 	State  string `help:"Where to keep rules and changes." env:"STATE_DIRECTORY" required:"" type:"path"`
 }
 
-func (a Archive) Run(ctx context.Context, log zerolog.Logger) error {
+func (a Archive) Run(ctx context.Context) error {
+	log := *zerolog.Ctx(ctx)
 	listener, err := a.listen()
 	if err != nil {
 		return err
@@ -231,7 +233,8 @@ func (c Web) read() (string, web.Config, error) {
 	return in.Listen, out, nil
 }
 
-func (c Web) Run(ctx context.Context, log zerolog.Logger) error {
+func (c Web) Run(ctx context.Context) error {
+	log := *zerolog.Ctx(ctx)
 	address, cfg, err := c.read()
 	if err != nil {
 		return err

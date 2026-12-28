@@ -150,9 +150,16 @@ Naming any `--danger` or `--reserved` tag replaces the default. `local` also has
 `~/.local/state/notmuchui`. `archive` uses systemd's `$STATE_DIRECTORY`. All
 commands have `--help`.
 
-Before the command come `--version`, `--debug` (more logging, but never searches or
-mail), `--quiet` (only warnings and errors), and `--output-format`: `terminal`,
-`jsonl`, or `auto`, which is `terminal` on a terminal and `jsonl` otherwise.
+Before the command come `--version` and the logging options. Logs go to stderr;
+the address that `local` prints goes to stdout.
+
+| Option | Environment | |
+|---|---|---|
+| `--log-level` | `LOG_LEVEL` | `trace`, `debug`, `info` (the default), `warn` or `error` |
+| `-d`, `--debug` | | The same as `--log-level=debug`. Searches and mail are never logged |
+| `-q`, `--quiet` | | The same as `--log-level=warn` |
+| `--log-format` | `LOG_FORMAT` | `console`, `json`, or `auto`: `console` on a terminal, `json` otherwise |
+| `--log-target` | `LOG_TARGET` | The JSON field names of a log system: `generic`, `datadog`, `ecs`, `gcp`, `loki`, `otel` or `victoria` |
 
 The state directory holds the rules, so back it up. Its history lists the IDs of
 messages that were changed.

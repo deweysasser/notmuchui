@@ -1,6 +1,9 @@
+# Static binary, running as a non-root user. notmuchui runs the notmuch program,
+# so the image is Debian with notmuch instead of distroless.
 ARG GO_VERSION=1.27.5
 FROM golang:${GO_VERSION} AS builder
 ARG PROGRAM=nothing
+# Passed by `make image`; the build context has no .git to derive it from.
 ARG VERSION=development
 
 RUN mkdir /src /output
@@ -8,11 +11,9 @@ RUN mkdir /src /output
 WORKDIR /src
 
 COPY . .
-RUN GOBIN=/output make install VERSION=$VERSION
-RUN PROGRAM=$(ls /output); echo "#!/bin/sh\nexec '/usr/bin/$PROGRAM' \"\$@\"" > /docker-entrypoint.sh && chmod +x /docker-entrypoint.sh
+RUN CGO_ENABLED=0 GOBIN=/output make install VERSION="$VERSION"
 
 
-# notmuchui runs the notmuch program, so the image has it
 FROM debian:trixie-slim
 ARG PROGRAM=nothing
 RUN apt-get update && apt-get install -y --no-install-recommends notmuch && rm -rf /var/lib/apt/lists/*

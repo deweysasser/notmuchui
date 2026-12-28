@@ -82,7 +82,7 @@ func TestDefaultProtection(t *testing.T) {
 	testmail.Each(t, func(t *testing.T, program string) {
 		h := testmail.New(t, program).Shop()
 		var o Options
-		k, err := kong.New(&o)
+		k, err := kong.New(&o, statsVars, kong.Vars{"version": "test"})
 		if err != nil {
 			t.Fatal(err)
 		}
